@@ -1,5 +1,7 @@
 # Echoes of AI
 
+[![Global Wealth Dashboard CI](https://github.com/nikhileshmd93/echoes-of-ai/actions/workflows/global-wealth-dashboard.yml/badge.svg)](https://github.com/nikhileshmd93/echoes-of-ai/actions/workflows/global-wealth-dashboard.yml)
+
 Practical experiments at the intersection of Python and AI: small tools, automations and full apps
 that I build, run, and keep when they turn out useful. Each project lives in its own folder under
 [`projects/`](projects) and has its own setup steps.
