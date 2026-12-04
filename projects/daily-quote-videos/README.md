@@ -1,4 +1,4 @@
-# Side Gig: Daily Quote Videos
+# Daily Quote Videos
 
 Generates a vertical 9:16 motivational short (quote + author over a background image, with music)
 from `quotes.csv`, picking the quote that matches today's date.
