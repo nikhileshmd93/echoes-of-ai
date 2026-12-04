@@ -1,0 +1,29 @@
+# ── Your personal data: never commit any of this ──────────────────────────
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.env
+.env.*
+!.env.example
+.ow_auth.json
+
+# Statements you download and upload into the app
+*.pdf
+*.xlsx
+*.xls
+# (the fake demo file in sample_data/ is the only CSV that belongs in git)
+*.csv
+!sample_data/*.csv
+
+# ── Build / tooling ────────────────────────────────────────────────────────
+node_modules/
+dist/
+*.tsbuildinfo
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+*.log

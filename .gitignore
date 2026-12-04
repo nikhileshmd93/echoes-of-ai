@@ -1,0 +1,20 @@
+# Virtual environments
+venv/
+.venv/
+*venv/
+*_env/
+
+# Secrets and local data
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite3
+projects/ai_sdet_chatbot/memory/store.json
+
+# Editor / OS / Python noise
+.idea/
+.vscode/
+.DS_Store
+__pycache__/
+*.pyc

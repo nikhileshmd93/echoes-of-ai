@@ -1,0 +1,101 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ── Theme tokens (space-separated RGB so alpha can be applied) ─────────────── */
+:root,
+:root[data-theme="midnight"] {
+  --bg: 7 8 15;           --panel: 14 15 30;
+  --fg: 255 255 255;
+  --accent: 99 102 241;   --accent-soft: 165 180 252;  --accent-strong: 79 70 229;  --accent2: 139 92 246;
+  --glow1: 99 102 241;    --glow2: 139 92 246;  --glow3: 59 130 246;  --glow4: 249 115 22;
+  --glow-a: 1;
+}
+:root[data-theme="emerald"] {
+  --bg: 4 14 11;          --panel: 8 24 19;
+  --fg: 255 255 255;
+  --accent: 16 185 129;   --accent-soft: 110 231 183;  --accent-strong: 5 150 105;   --accent2: 20 184 166;
+  --glow1: 16 185 129;    --glow2: 20 184 166;  --glow3: 132 204 22;  --glow4: 6 182 212;
+  --glow-a: 1;
+}
+:root[data-theme="sunset"] {
+  --bg: 17 8 9;           --panel: 29 14 14;
+  --fg: 255 255 255;
+  --accent: 249 115 22;   --accent-soft: 253 186 116;  --accent-strong: 234 88 12;   --accent2: 244 63 94;
+  --glow1: 249 115 22;    --glow2: 244 63 94;   --glow3: 245 158 11;  --glow4: 168 85 247;
+  --glow-a: 1;
+}
+:root[data-theme="ocean"] {
+  --bg: 4 11 20;          --panel: 8 20 34;
+  --fg: 255 255 255;
+  --accent: 14 165 233;   --accent-soft: 125 211 252;  --accent-strong: 2 132 199;   --accent2: 6 182 212;
+  --glow1: 14 165 233;    --glow2: 6 182 212;   --glow3: 59 130 246;  --glow4: 20 184 166;
+  --glow-a: 1;
+}
+:root[data-theme="orchid"] {
+  --bg: 13 7 20;          --panel: 24 13 36;
+  --fg: 255 255 255;
+  --accent: 217 70 239;   --accent-soft: 240 171 252;  --accent-strong: 192 38 211;  --accent2: 236 72 153;
+  --glow1: 217 70 239;    --glow2: 139 92 246;  --glow3: 236 72 153;  --glow4: 99 102 241;
+  --glow-a: 1;
+}
+:root[data-theme="graphite"] {
+  --bg: 10 10 12;         --panel: 20 20 24;
+  --fg: 255 255 255;
+  --accent: 148 163 184;  --accent-soft: 203 213 225;  --accent-strong: 100 116 139; --accent2: 100 116 139;
+  --glow1: 148 163 184;   --glow2: 100 116 139; --glow3: 71 85 105;   --glow4: 148 163 184;
+  --glow-a: 0.5;
+}
+:root[data-theme="daylight"] {
+  --bg: 244 245 251;      --panel: 255 255 255;
+  --fg: 15 23 42;
+  --accent: 79 70 229;    --accent-soft: 79 70 229;   --accent-strong: 67 56 202;   --accent2: 139 92 246;
+  --glow1: 99 102 241;    --glow2: 139 92 246;  --glow3: 59 130 246;  --glow4: 249 115 22;
+  --glow-a: 0.55;
+}
+
+html, body { background: rgb(var(--bg)); color: rgb(var(--fg)); transition: background-color .25s ease; }
+
+@layer base {
+  body {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* All monetary / numeric displays get tabular figures so digits align */
+  .num {
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+  }
+}
+
+/* ── Privacy mode: blur every amount ─────────────────────────────────────────── */
+html.privacy .num,
+html.privacy [data-sensitive] {
+  filter: blur(7px);
+  user-select: none;
+}
+html .num, html [data-sensitive] { transition: filter .2s ease; }
+
+/* ── Keyboard focus ─────────────────────────────────────────────────────────── */
+:focus-visible {
+  outline: 2px solid rgb(var(--accent-soft));
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+textarea:focus-visible, input:focus-visible { outline: none; }
+
+/* ── Phone layout ───────────────────────────────────────────────────────────── */
+@media (max-width: 767px) {
+  body { overscroll-behavior-y: none; }
+  /* Overview: let the page scroll instead of nested fixed-height panes */
+  .ow-overview { height: auto !important; }
+  .ow-overview .ow-tabcontent { overflow: visible !important; }
+  /* Multi-column dashboards stack vertically */
+  .ow-stack { flex-direction: column !important; height: auto !important; }
+  .ow-stack > * { padding-left: 0 !important; padding-right: 0 !important; flex: none !important; width: 100% !important; }
+  .ow-stack > .ow-vdiv { display: none !important; }
+  .ow-stack > * + *:not(.ow-vdiv) { margin-top: 1.5rem; padding-top: 1.5rem; border-top: 1px solid rgb(var(--fg) / 0.07); }
+  .ow-px { padding-left: 1rem !important; padding-right: 1rem !important; }
+  header.ow-nav { padding-left: .75rem !important; padding-right: .75rem !important; gap: .5rem !important; }
+}
