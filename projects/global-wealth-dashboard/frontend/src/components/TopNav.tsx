@@ -89,7 +89,7 @@ export default function TopNav({ currency, onCurrency, hasFx,
           <circle cx="19" cy="3.5" r="1.7" fill="#6ee7b7" />
         </svg>
         <span className="hidden sm:inline text-sm font-bold tracking-tight" style={{ color: "rgb(var(--fg) / 0.7)" }}>
-          Optimus
+          Global Wealth
         </span>
       </button>
 
@@ -168,7 +168,7 @@ export default function TopNav({ currency, onCurrency, hasFx,
       </button>
 
       <button onClick={sparkle}
-        title="Ask Optimus (⌘/)" aria-label="Ask Optimus" aria-pressed={chatOpen}
+        title="Ask the assistant (⌘/)" aria-label="Ask the assistant" aria-pressed={chatOpen}
         className="spark-btn relative hidden md:flex p-1.5 rounded-md transition-colors hover:bg-fg/5"
         style={{ color: chatOpen ? "rgb(var(--accent-soft))" : "rgb(var(--fg) / 0.5)", background: chatOpen ? "rgb(var(--accent) / 0.15)" : undefined }}>
         <svg key={burst?.id ?? 0} className={burst ? "spark-pop" : ""} width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>

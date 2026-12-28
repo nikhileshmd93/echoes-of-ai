@@ -44,7 +44,7 @@ def _dump(db: Session) -> dict:
         for r in db.execute(t.select()).mappings():
             rows.append({k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in r.items()})
         data[t.name] = rows
-    return {"app": "optimus-wealth", "version": 1, "created": datetime.now(timezone.utc).isoformat(), "tables": data}
+    return {"app": "global-wealth-dashboard", "version": 1, "created": datetime.now(timezone.utc).isoformat(), "tables": data}
 
 
 class ExportBody(BaseModel):
@@ -56,13 +56,13 @@ def export_backup(body: ExportBody, db: Session = Depends(get_db)):
     payload = json.dumps(_dump(db), separators=(",", ":")).encode()
     salt = secrets.token_bytes(16)
     blob = MAGIC + salt + Fernet(_key(body.passphrase, salt)).encrypt(payload)
-    name = f"optimus-wealth-{datetime.now().strftime('%Y-%m-%d')}.owbackup"
+    name = f"global-wealth-dashboard-{datetime.now().strftime('%Y-%m-%d')}.owbackup"
     return Response(blob, media_type="application/octet-stream", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 def _decrypt(blob: bytes, passphrase: str) -> dict:
     if not blob.startswith(MAGIC) or len(blob) < len(MAGIC) + 17:
-        raise HTTPException(status_code=400, detail="That isn't an Optimus Wealth backup file.")
+        raise HTTPException(status_code=400, detail="That isn't an Global Wealth Dashboard backup file.")
     salt = blob[len(MAGIC):len(MAGIC) + 16]
     try:
         raw = Fernet(_key(passphrase, salt)).decrypt(blob[len(MAGIC) + 16:])
@@ -70,7 +70,7 @@ def _decrypt(blob: bytes, passphrase: str) -> dict:
         raise HTTPException(status_code=400, detail="Wrong passphrase, or the file is damaged.")
     try:
         doc = json.loads(raw)
-        assert doc.get("app") == "optimus-wealth" and isinstance(doc.get("tables"), dict)
+        assert doc.get("app") == "global-wealth-dashboard" and isinstance(doc.get("tables"), dict)
     except Exception:
         raise HTTPException(status_code=400, detail="The backup's contents are not readable.")
     return doc

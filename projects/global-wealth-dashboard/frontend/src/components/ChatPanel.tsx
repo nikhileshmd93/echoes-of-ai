@@ -624,7 +624,7 @@ export default function ChatPanel({ onOpenChange }: { onOpenChange?: (open: bool
           style={{ background: "rgb(var(--panel) / 0.92)", border: "1px solid rgb(var(--accent-soft) / 0.4)", boxShadow: "0 8px 30px rgb(var(--accent) / 0.35)", backdropFilter: "blur(12px)" }}
         >
           <span className="launcher-orb w-7 h-7 rounded-full flex items-center justify-center" style={{ background: accent }}><Sparkle size={13} className="sparkle-idle" /></span>
-          <span className="text-sm font-medium" style={{ color: ink }}>Ask Optimus</span>
+          <span className="text-sm font-medium" style={{ color: ink }}>Ask the assistant</span>
           {messages.length > 0 && <span className="w-1.5 h-1.5 rounded-full" style={{ background: "#34d399" }} />}
         </button>
       )}

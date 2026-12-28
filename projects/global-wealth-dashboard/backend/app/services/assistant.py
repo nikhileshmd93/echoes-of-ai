@@ -164,7 +164,7 @@ def build_context(db: Session, redact: bool = False) -> str:
     ]
     alloc_lines = [f"  {name}: ${v:,.0f} ({v / gross * 100:.1f}%)" for name, v in vals.items() if v > 0] if gross > 0 else []
 
-    return f"""You are a personal finance assistant for this user's Optimus Wealth dashboard.
+    return f"""You are a personal finance assistant for this user's Global Wealth Dashboard dashboard.
 FX rate: 1 USD = ₹{fx:.2f}
 Privacy mode: {"ON - names of accounts, assets, loans and goals have been replaced with generic labels." if redact else "off"}
 

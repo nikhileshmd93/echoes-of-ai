@@ -285,7 +285,7 @@ function AppInner({ onLogout, auth, onAuthChanged }: { onLogout: () => void; aut
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `optimus-wealth-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `global-wealth-dashboard-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -469,7 +469,7 @@ export default function App() {
     );
   }
   if (!auth) return <div className="min-h-screen" style={{ background: "rgb(var(--bg))" }} />;
-  // Arriving from optimus.wealth for Touch ID: always ask for the fingerprint, even if localhost has an old session.
+  // Arriving from wealth.local for Touch ID: always ask for the fingerprint, even if localhost has an old session.
   const freshTouchId = auth.is_local && !!returnOrigin();
   if (!auth.configured || !auth.authenticated || freshTouchId) return <LoginScreen status={auth} onDone={check} />;
   return <AppInner onLogout={logout} auth={auth} onAuthChanged={check} />;

@@ -54,14 +54,14 @@ async def lifespan(app: FastAPI):
     scheduler.shutdown()
 
 
-app = FastAPI(title="Optimus Wealth API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Global Wealth Dashboard API", version="0.1.0", lifespan=lifespan)
 
 # Order matters: auth is added first so CORS (added next) wraps it and 401s still get CORS headers.
 app.middleware("http")(auth.auth_middleware)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://optimus.wealth", "http://wealth.local"],
+    allow_origins=["http://localhost:5173", "http://wealth.local"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

@@ -216,7 +216,7 @@ export default function ReportModal({ usData, indiaData, assetsData, liabilities
         )}
 
         <p style={{ fontSize: 10, color: MUTED, marginTop: 28, paddingTop: 10, borderTop: `1px solid ${RULE}`, lineHeight: 1.5 }}>
-          Generated from data in Optimus Wealth on {today}. Values use the most recent synced prices and exchange rate and are estimates, not statements from your brokers or banks. This is not financial advice.
+          Generated from data in Global Wealth Dashboard on {today}. Values use the most recent synced prices and exchange rate and are estimates, not statements from your brokers or banks. This is not financial advice.
         </p>
       </article>
     </div>,

@@ -41,7 +41,7 @@ def build(db: Session) -> dict:
 
 def notify(headline: str) -> bool:
     try:
-        script = f'display notification {json.dumps(headline)} with title "Optimus · weekly summary"'
+        script = f'display notification {json.dumps(headline)} with title "Wealth · weekly summary"'
         subprocess.run(["osascript", "-e", script], check=True, timeout=10, capture_output=True)
         return True
     except Exception as exc:  # noqa: BLE001  no GUI session, not macOS, etc.: the saved copy is still there

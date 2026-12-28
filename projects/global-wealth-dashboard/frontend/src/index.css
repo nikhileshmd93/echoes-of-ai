@@ -232,7 +232,7 @@ html:not(.dark) [style*="color: rgb(217, 119, 6)"]   { color: #b45309 !important
 html:not(.dark) [style*="color: rgb(16, 185, 129)"]  { color: #047857 !important; }
 html:not(.dark) [style*="color: rgb(var(--accent-soft) / 0."] { color: rgb(var(--accent-soft)) !important; }
 
-/* Ask Optimus sparkle: a burst of glitter when it is clicked (nothing moves while idle) */
+/* Ask the assistant sparkle: a burst of glitter when it is clicked (nothing moves while idle) */
 .glitter { position: absolute; left: 50%; top: 50%; width: 0; height: 0; pointer-events: none; z-index: 5; }
 .glitter i { position: absolute; left: -5px; top: -5px; width: 10px; height: 10px; opacity: 0; will-change: transform, opacity;
   animation: glit .8s cubic-bezier(.15,.7,.3,1) forwards; filter: drop-shadow(0 0 3px currentColor); }

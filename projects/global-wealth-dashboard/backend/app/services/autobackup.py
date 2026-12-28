@@ -29,14 +29,14 @@ def run_backup(force: bool = False) -> Path | None:
     if not src or not folder or not src.exists():
         return None
     folder.mkdir(exist_ok=True)
-    dest = folder / f"optimus_wealth-{datetime.now().strftime('%Y-%m-%d')}.db"
+    dest = folder / f"global_wealth-{datetime.now().strftime('%Y-%m-%d')}.db"
     if dest.exists() and not force:
         return dest
     tmp = dest.with_suffix(".tmp")
     with sqlite3.connect(src) as a, sqlite3.connect(tmp) as b:
         a.backup(b)
     tmp.replace(dest)
-    files = sorted(folder.glob("optimus_wealth-*.db"))
+    files = sorted(folder.glob("global_wealth-*.db"))
     for old in files[:-KEEP]:
         old.unlink(missing_ok=True)
     log.info("Database backed up to %s", dest)

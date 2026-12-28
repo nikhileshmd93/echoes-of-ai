@@ -50,7 +50,7 @@ MIN_LEN = 8
 MAX_FAILS = 5
 LOCK_SECONDS = 300
 RP_ID = "localhost"          # Touch ID / passkeys only work on the Mac at http://localhost
-RP_NAME = "Optimus Wealth"
+RP_NAME = "Global Wealth Dashboard"
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 _lock = threading.Lock()
@@ -282,7 +282,7 @@ def register_options(request: Request):
         rp_name=RP_NAME,
         user_id=bytes.fromhex(rec["user_id"]),
         user_name="owner",
-        user_display_name="Optimus Wealth owner",
+        user_display_name="Global Wealth Dashboard owner",
         authenticator_selection=AuthenticatorSelectionCriteria(
             authenticator_attachment=AuthenticatorAttachment.PLATFORM,  # the Mac's built-in Touch ID
             resident_key=ResidentKeyRequirement.PREFERRED,
@@ -424,7 +424,7 @@ def disable_mobile_login(request: Request, response: Response):
 
 @router.post("/handoff")
 def make_handoff(request: Request):
-    """After Touch ID at http://localhost, mint a one-time token so the session can move to optimus.wealth."""
+    """After Touch ID at http://localhost, mint a one-time token so the session can move to wealth.local."""
     _require_local(request, "Handing off a session")
     if not _authed(request):
         raise HTTPException(status_code=401, detail="Not authenticated")

@@ -39,7 +39,7 @@ export default function BackupDialog() {
       const blob = await api.backupExport(pass);
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download = `optimus-wealth-${new Date().toISOString().slice(0, 10)}.owbackup`;
+      a.download = `global-wealth-dashboard-${new Date().toISOString().slice(0, 10)}.owbackup`;
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(a.href), 2000);
       setMsg({ ok: true, text: "Backup downloaded. Keep the passphrase somewhere safe: without it the file can't be opened, and it can't be recovered." });
