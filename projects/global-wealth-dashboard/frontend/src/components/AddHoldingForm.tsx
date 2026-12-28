@@ -8,14 +8,9 @@ interface Props {
   onExternalClose?: () => void;
 }
 
+import { typeOptions } from "../lib/accountTypes";
+const ACCOUNT_TYPES = typeOptions([]);
 const BROKERAGES = ["fidelity", "robinhood", "merrill", "other"];
-const ACCOUNT_TYPES: { value: string; label: string }[] = [
-  { value: "taxable", label: "Taxable" },
-  { value: "ira", label: "IRA" },
-  { value: "roth_ira", label: "Roth IRA" },
-  { value: "401k", label: "401(k)" },
-  { value: "hsa", label: "HSA" },
-];
 
 const empty: HoldingCreate = {
   ticker: "",

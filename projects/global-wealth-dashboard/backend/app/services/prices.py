@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import yfinance as yf
 from sqlalchemy.orm import Session
 
-from app.models import PriceCache, StockHolding
+from app.models import ESPP_TICKER, PriceCache, StockHolding
 
 # Crypto tickers that Yahoo Finance requires in {SYMBOL}-USD format.
 # Bare symbols (ETH, BTC) resolve to unrelated equities on Yahoo Finance.
@@ -27,25 +27,30 @@ def _yf_ticker(ticker: str) -> str:
 
 def fetch_and_cache_prices(db: Session) -> dict[str, float]:
     rows = db.query(StockHolding.ticker).distinct().all()
-    tickers = [r.ticker for r in rows]
+    tickers = [r.ticker for r in rows if r.ticker != ESPP_TICKER]
     if not tickers:
         return {}
 
     prices: dict[str, float] = {}
     for ticker in tickers:
         try:
-            hist = yf.Ticker(_yf_ticker(ticker)).history(period="1d")
-            if hist.empty:
+            # A few days of bars: the last is the latest price, the one before it is the previous close
+            hist = yf.Ticker(_yf_ticker(ticker)).history(period="5d")
+            closes = hist["Close"].dropna() if not hist.empty else hist
+            if len(closes) == 0:
                 continue
-            price = float(hist["Close"].iloc[-1])
+            price = float(closes.iloc[-1])
+            prev = float(closes.iloc[-2]) if len(closes) >= 2 else None
             now = datetime.now(timezone.utc)
 
             cache = db.query(PriceCache).filter(PriceCache.ticker == ticker).first()
             if cache:
                 cache.price_usd = price
+                if prev is not None:
+                    cache.prev_close_usd = prev
                 cache.last_updated = now
             else:
-                db.add(PriceCache(ticker=ticker, price_usd=price, last_updated=now))
+                db.add(PriceCache(ticker=ticker, price_usd=price, prev_close_usd=prev, last_updated=now))
             prices[ticker] = price
         except Exception:
             pass

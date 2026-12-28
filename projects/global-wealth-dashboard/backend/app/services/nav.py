@@ -43,15 +43,16 @@ def _fetch_amfi_nav_map() -> dict[str, tuple[str, float, str]]:
     nav_map: dict[str, tuple[str, float, str]] = {}
 
     for line in resp.text.splitlines():
-        parts = line.strip().split(";")
-        if len(parts) < 6:
+        parts = [x.strip() for x in line.strip().split(";")]
+        # Old file: code;isin;isin;name;nav;date.  Since late 2026 it is
+        # code;isin;isin;name;plan;option;nav;date.  NAV and date are always the last two
+        # columns, so read them from the end and rebuild the full scheme name from the middle.
+        if len(parts) < 6 or not parts[0].isdigit():
             continue
 
-        isin_div = parts[1].strip()
-        isin_growth = parts[2].strip()
-        scheme_name = parts[3].strip()
-        nav_str = parts[4].strip()
-        nav_date = parts[5].strip()
+        isin_div, isin_growth = parts[1], parts[2]
+        scheme_name = " - ".join(x for x in [parts[3], *parts[4:-2]] if x and x != "-")
+        nav_str, nav_date = parts[-2], parts[-1]
 
         try:
             nav = float(nav_str)
@@ -67,6 +68,9 @@ def _fetch_amfi_nav_map() -> dict[str, tuple[str, float, str]]:
         if isin_growth and isin_growth != "-":
             nav_map[isin_growth] = entry
 
+    if not nav_map:
+        # An unreadable file must fail loudly: returning an empty map used to look like a successful sync
+        raise RuntimeError("AMFI NAV file had no readable rows (has its format changed?)")
     log.info("AMFI NAV map: %d ISINs", len(nav_map))
     return nav_map
 
@@ -81,6 +85,8 @@ def _normalize(s: str) -> str:
     s = re.sub(r"\(formerly known as[^)]*\)", "", s, flags=re.IGNORECASE)
     s = s.lower().replace("\n", " ")
     s = re.sub(r"[^a-z0-9\s]", " ", s)
+    # "Midcap" / "Mid Cap", "Flexicap" / "Flexi Cap" are used interchangeably by AMFI and by statements
+    s = re.sub(r"\b(mid|small|large|flexi|multi)\s?cap\b", r"\1 cap", s)
     s = re.sub(r"\s+", " ", s).strip()
     return s
 
@@ -121,6 +127,21 @@ def _find_best_match(
     if not normalized:
         return None
 
+    # Direct and Regular plans of a fund share a name apart from that word and differ in NAV, so only consider
+    # the plan the holding is in. A name that does not say "direct" is a Regular-plan holding (MF Central
+    # statements leave the word out for Regular), and AMFI's own Regular rows never contain "direct".
+    want_direct = "direct" in normalized.split()
+    same_plan = {k: v for k, v in name_map.items() if ("direct" in k.split()) == want_direct}
+    if same_plan:
+        name_map = same_plan
+
+    # Growth, not IDCW / dividend / bonus, unless the holding is itself one of those
+    income_words = {"idcw", "dividend", "payout", "reinvestment", "bonus", "income"}
+    if not income_words & set(normalized.split()):
+        growth_only = {k: v for k, v in name_map.items() if not income_words & set(k.split())}
+        if growth_only:
+            name_map = growth_only
+
     # Exact match first
     if normalized in name_map:
         return name_map[normalized]
@@ -146,6 +167,11 @@ def _find_best_match(
 
 
 # ── NAV cache upsert ───────────────────────────────────────────────────────────
+
+def _implausible(old: Optional[float], new: float) -> bool:
+    """A name-matched NAV that moves this far in one refresh is far more likely the wrong fund than a real move."""
+    return bool(old) and abs(new / old - 1) > 0.25
+
 
 def _upsert_nav(db: Session, isin: str, scheme_name: str, nav: float, nav_date: str, now: datetime) -> None:
     cached = db.query(NAVCache).filter(NAVCache.isin == isin).first()
@@ -184,6 +210,16 @@ def fetch_and_cache_navs(db: Session) -> int:
 
     nav_map = _fetch_amfi_nav_map()
     name_map = _build_name_map(nav_map)
+    # ISINs an earlier sync already resolved, by scheme name: the fallback when AMFI's own row has no plan / option
+    known_isin = {_normalize(c.scheme_name): c.isin for c in db.query(NAVCache).all() if c.scheme_name}
+
+    def lookup(scheme_name: str) -> Optional[tuple[str, float, str]]:
+        found = _find_best_match(scheme_name, name_map)
+        if found:
+            return found
+        isin = known_isin.get(_normalize(scheme_name))
+        entry = nav_map.get(isin) if isin else None
+        return (isin, entry[1], entry[2]) if entry else None
 
     updated = 0
     now = datetime.now(timezone.utc)
@@ -210,8 +246,10 @@ def fetch_and_cache_navs(db: Session) -> int:
             else:
                 log.warning("ISIN %s not in AMFI data — trying name match", isin)
                 # ISIN not in AMFI; fall through to name-based fuzzy match below
-                result = _find_best_match(holding.scheme_name, name_map)
-                if result:
+                result = lookup(holding.scheme_name)
+                if result and _implausible(holding.nav_inr, result[1]):
+                    log.warning("Skipping name match for '%s': NAV %s vs %s looks like the wrong fund", holding.scheme_name, result[1], holding.nav_inr)
+                elif result:
                     _, nav, nav_date = result
                     holding.nav_inr = nav
                     holding.nav_date = nav_date
@@ -219,8 +257,10 @@ def fetch_and_cache_navs(db: Session) -> int:
                     log.info("Name-matched NAV for '%s'", holding.scheme_name)
         else:
             # Slow path: resolve ISIN by scheme name
-            result = _find_best_match(holding.scheme_name, name_map)
-            if result:
+            result = lookup(holding.scheme_name)
+            if result and _implausible(holding.nav_inr, result[1]):
+                log.warning("Skipping name match for '%s': NAV %s vs %s looks like the wrong fund", holding.scheme_name, result[1], holding.nav_inr)
+            elif result:
                 isin, nav, nav_date = result
                 # Backfill ISIN and refresh NAV on the holding record
                 holding.isin = isin

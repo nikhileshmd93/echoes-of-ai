@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { setDisplayCurrency, type Currency } from "./lib/money";
+import { useCallback, useEffect, useRef, useState } from "react";
 import LoginScreen from "./components/LoginScreen";
 import { returnOrigin } from "./lib/webauthn";
 import { api, UNAUTHORIZED_EVENT, AuthStatus, AssetsResponse, Goal, HoldingCreate, HoldingUpdate, IndiaNetWorthResponse, LiabilitiesResponse, NetWorthResponse, NetWorthSnapshot } from "./api/client";
+import BackupDialog from "./components/BackupDialog";
 import ChatPanel from "./components/ChatPanel";
+import ReportModal from "./components/ReportModal";
 import CommandPalette from "./components/CommandPalette";
-import { computeAlerts, Alert } from "./lib/alerts";
+import { ALERT_CONFIG_EVENT, computeAlerts, Alert } from "./lib/alerts";
 import { usePrivacy } from "./hooks/usePrivacy";
 import TopNav from "./components/TopNav";
 import { useToast } from "./components/Toast";
@@ -20,6 +23,8 @@ function AppInner({ onLogout, auth, onAuthChanged }: { onLogout: () => void; aut
   const [globalFilter, setGlobalFilter] = useState<{ page: Page; query: string } | null>(null);
   const [theme, setTheme] = useTheme();
   const [privacy, togglePrivacy] = usePrivacy();
+  const [currency, setCurrency] = useState<Currency>(() => { try { return localStorage.getItem("ow_hero_cur") === "inr" ? "inr" : "usd"; } catch { return "usd"; } });
+  const changeCurrency = (c: Currency) => { setCurrency(c); try { localStorage.setItem("ow_hero_cur", c); } catch { /* ignore */ } };
   const [paletteOpen, setPaletteOpen] = useState(false);
   const { toast } = useToast();
 
@@ -35,30 +40,39 @@ function AppInner({ onLogout, auth, onAuthChanged }: { onLogout: () => void; aut
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const loadHistory = useCallback(async () => {
+    try { setHistoryData(await api.getNetworthHistory()); } catch {}
+  }, []);
+
+  // History (and the Insights built on it) must follow any change to holdings, assets or liabilities.
+  // Debounced so several loaders finishing together cause a single refetch.
+  const historyTimer = useRef<number | undefined>(undefined);
+  const scheduleHistory = useCallback(() => {
+    window.clearTimeout(historyTimer.current);
+    historyTimer.current = window.setTimeout(() => { loadHistory(); }, 400);
+  }, [loadHistory]);
+
   const loadUS = useCallback(async () => {
     try {
       setUsData(await api.getNetWorth());
       setError(null);
+      scheduleHistory();
     } catch {
       setError("Backend unreachable — make sure the server is running on port 8000.");
     }
-  }, []);
+  }, [scheduleHistory]);
 
   const loadIndia = useCallback(async () => {
-    try { setIndiaData(await api.getIndiaNetWorth()); } catch {}
-  }, []);
+    try { setIndiaData(await api.getIndiaNetWorth()); scheduleHistory(); } catch {}
+  }, [scheduleHistory]);
 
   const loadAssets = useCallback(async () => {
-    try { setAssetsData(await api.getAssets()); } catch {}
-  }, []);
+    try { setAssetsData(await api.getAssets()); scheduleHistory(); } catch {}
+  }, [scheduleHistory]);
 
   const loadLiabilities = useCallback(async () => {
-    try { setLiabilitiesData(await api.getLiabilities()); } catch {}
-  }, []);
-
-  const loadHistory = useCallback(async () => {
-    try { setHistoryData(await api.getNetworthHistory()); } catch {}
-  }, []);
+    try { setLiabilitiesData(await api.getLiabilities()); scheduleHistory(); } catch {}
+  }, [scheduleHistory]);
 
   const loadGoals = useCallback(async () => {
     try { setGoalsData(await api.getGoals()); } catch {}
@@ -72,6 +86,51 @@ function AppInner({ onLogout, auth, onAuthChanged }: { onLogout: () => void; aut
     loadHistory();
     loadGoals();
   }, [loadUS, loadIndia, loadAssets, loadLiabilities, loadHistory, loadGoals]);
+
+  const refreshAll = useCallback(
+    () => Promise.all([loadUS(), loadIndia(), loadAssets(), loadLiabilities(), loadGoals(), loadHistory()]),
+    [loadUS, loadIndia, loadAssets, loadLiabilities, loadGoals, loadHistory],
+  );
+
+  // Keep a long-open dashboard fresh: refetch when you come back to the tab/window and every 5 minutes.
+  useEffect(() => {
+    let last = Date.now();
+    const maybe = (minGapMs: number) => {
+      if (document.visibilityState !== "visible" || Date.now() - last < minGapMs) return;
+      last = Date.now();
+      refreshAll();
+    };
+    const onVisible = () => maybe(30_000);
+    const timer = window.setInterval(() => maybe(5 * 60_000), 60_000);
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); window.removeEventListener("focus", onVisible); };
+  }, [refreshAll]);
+
+  /** Logo click: back to the default view (Overview, Summary tab, no filter, chat/palette closed). */
+  function goHome() {
+    setPage("overview");
+    setGlobalFilter(null);
+    setPaletteOpen(false);
+    window.dispatchEvent(new Event("ow:home"));
+    document.querySelector(".ow-tabcontent")?.scrollTo({ top: 0 });
+  }
+
+  // Actions the assistant suggests (you click the card): open a page/tab, or run a sync
+  const syncRef = useRef<() => void>(() => {});
+  syncRef.current = () => { if (!syncing) handleSync(); };
+  useEffect(() => {
+    const nav = (e: Event) => {
+      const d = (e as CustomEvent<{ page?: Page; tab?: string }>).detail ?? {};
+      if (d.tab) { try { sessionStorage.setItem("ow_pending_tab", d.tab); } catch { /* ignore */ } }
+      if (d.page) { setPage(d.page); setGlobalFilter(null); }
+      window.dispatchEvent(new CustomEvent("ow:overview-tab", { detail: d.tab }));
+    };
+    const sync = () => syncRef.current();
+    window.addEventListener("ow:navigate", nav);
+    window.addEventListener("ow:sync", sync);
+    return () => { window.removeEventListener("ow:navigate", nav); window.removeEventListener("ow:sync", sync); };
+  }, []);
 
   function handleNavigate(p: Page) {
     setPage(p);
@@ -98,7 +157,7 @@ function AppInner({ onLogout, auth, onAuthChanged }: { onLogout: () => void; aut
       setSyncMsg(`Synced ${parts.join(" · ")}`);
       setLastSyncedAt(new Date());
       toast(`Synced: ${parts.join(" · ")}`);
-      await Promise.all([loadUS(), loadIndia(), loadHistory()]);
+      await refreshAll();
     } catch {
       setSyncMsg("Sync failed");
       toast("Sync failed — check your connection", "error");
@@ -126,6 +185,7 @@ function AppInner({ onLogout, auth, onAuthChanged }: { onLogout: () => void; aut
   }
 
   const fxRate = usData?.fx_rate_usd_inr ?? indiaData?.fx_rate_usd_inr ?? assetsData?.fx_rate_usd_inr ?? null;
+  setDisplayCurrency(currency === "inr", fxRate); // before anything below formats money
 
   function handleExport() {
     const rows: string[][] = [];
@@ -189,7 +249,7 @@ function AppInner({ onLogout, auth, onAuthChanged }: { onLogout: () => void; aut
       const valueUsd = a.currency === "USD" ? a.value : a.value / fx;
       const valueInr = a.currency === "INR" ? a.value : a.value * fx;
       rows.push([
-        "Manual Asset",
+        "Other Asset",
         a.name,
         a.category,
         "1",
@@ -230,6 +290,8 @@ function AppInner({ onLogout, auth, onAuthChanged }: { onLogout: () => void; aut
     URL.revokeObjectURL(url);
   }
 
+  const [, bumpAlerts] = useState(0);
+  useEffect(() => { const f = () => bumpAlerts((n) => n + 1); window.addEventListener(ALERT_CONFIG_EVENT, f); return () => window.removeEventListener(ALERT_CONFIG_EVENT, f); }, []);
   const alerts = computeAlerts(usData, indiaData, assetsData, fxRate);
 
   function openAlert(a: Alert) {
@@ -238,10 +300,10 @@ function AppInner({ onLogout, auth, onAuthChanged }: { onLogout: () => void; aut
   }
 
   useEffect(() => {
-    const refresh = () => { loadAssets(); loadLiabilities(); loadGoals(); loadHistory(); };
+    const refresh = () => { refreshAll(); };
     window.addEventListener("ow:data-changed", refresh);
     return () => window.removeEventListener("ow:data-changed", refresh);
-  }, [loadAssets, loadLiabilities, loadGoals, loadHistory]);
+  }, [refreshAll]);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -266,6 +328,13 @@ function AppInner({ onLogout, auth, onAuthChanged }: { onLogout: () => void; aut
   const _liabUsd = (liabilitiesData?.total_usd ?? 0) + (liabilitiesData?.total_inr ?? 0) / fx;
   const _netWorth = _usTotalUsd + _indiaTotalInr / fx - _liabUsd;
 
+  // The report opens in its own tab (#report): show only the report once the data is in
+  if (window.location.hash === "#report") {
+    return usData !== null || indiaData !== null
+      ? <ReportModal standalone usData={usData} indiaData={indiaData} assetsData={assetsData} liabilitiesData={liabilitiesData} historyData={historyData} goalsData={goalsData} fxRate={fxRate} />
+      : <p style={{ padding: 32, color: "rgb(var(--fg) / 0.6)" }}>Loading report…</p>;
+  }
+
   return (
     <div className="flex flex-col h-screen overflow-hidden" style={{ background: "rgb(var(--bg))" }}>
       {/* Fixed mesh background */}
@@ -277,8 +346,11 @@ function AppInner({ onLogout, auth, onAuthChanged }: { onLogout: () => void; aut
       </div>
 
       <TopNav
+        currency={currency} onCurrency={changeCurrency} hasFx={!!fxRate}
+        chatOpen={chatOpen}
         page={page}
         onNavigate={handleNavigate}
+        onHome={goHome}
         syncing={syncing}
         syncMsg={syncMsg}
         lastSyncedAt={lastSyncedAt}
@@ -303,6 +375,8 @@ function AppInner({ onLogout, auth, onAuthChanged }: { onLogout: () => void; aut
       />
 
       <ChatPanel onOpenChange={setChatOpen} />
+      <BackupDialog />
+      <ReportModal usData={usData} indiaData={indiaData} assetsData={assetsData} liabilitiesData={liabilitiesData} historyData={historyData} goalsData={goalsData} fxRate={fxRate} />
       <CommandPalette
         open={paletteOpen} onClose={() => setPaletteOpen(false)}
         onNavigate={handleNavigate} onSetTheme={setTheme} onSync={handleSync} onExport={handleExport}
@@ -331,6 +405,8 @@ function AppInner({ onLogout, auth, onAuthChanged }: { onLogout: () => void; aut
             fxRate={fxRate}
             onNavigate={handleNavigate}
             onRefreshGoals={loadGoals}
+            alerts={alerts}
+            onOpenAlert={openAlert}
           />
         )}
         {page === "us" && (

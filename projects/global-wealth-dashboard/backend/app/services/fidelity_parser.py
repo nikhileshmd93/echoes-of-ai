@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 
 # Standard US tickers: 1-5 uppercase letters, optionally .A/.B (BRK.A)
 _TICKER_RE = re.compile(r"^[A-Z]{1,5}(\.[A-Z])?$")
+_SPACED_CLASS_RE = re.compile(r"^([A-Z]{1,5}) ([A-Z])$")
 # CUSIP: 9-char uppercase alphanumeric (used in some 401k plans)
 _CUSIP_RE = re.compile(r"^[A-Z0-9]{9}$")
 
@@ -46,6 +47,10 @@ def _classify_symbol(symbol: str) -> tuple[str, str]:
         return "invalid", s
     if _TICKER_RE.match(s):
         return "ticker", s
+    # Share classes written with a space, e.g. Robinhood's "BRK A" / "BRK B" -> BRK.A / BRK.B
+    m = _SPACED_CLASS_RE.match(s)
+    if m:
+        return "ticker", f"{m.group(1)}.{m.group(2)}"
     if _CUSIP_RE.match(s):
         return "cusip", s
     return "invalid", s
@@ -75,6 +80,8 @@ def _parse_float(s: Optional[str]) -> Optional[float]:
 
 def _account_type(name: str) -> str:
     n = name.upper()
+    if "ESPP" in n or "EMPLOYEE STOCK PURCHASE" in n:
+        return "espp"
     if "ROTH IRA" in n:
         return "roth_ira"
     if "IRA" in n:
@@ -124,6 +131,7 @@ def parse_positions_csv(file_bytes: bytes) -> dict:
         description = (row.get("Description") or "").strip()
         qty_str = (row.get("Quantity") or "").strip()
         price_str = (row.get("Last Price") or "").strip()
+        price_change_str = (row.get("Last Price Change") or "").strip()
         current_value_str = (row.get("Current Value") or "").strip()
         avg_cost_str = (row.get("Average Cost Basis") or "").strip()
         cost_total_str = (row.get("Cost Basis Total") or "").strip()
@@ -144,6 +152,7 @@ def parse_positions_csv(file_bytes: bytes) -> dict:
             skip(f"[{acct_name}] BROKERAGELINK — skipped to avoid double-count")
             continue
 
+        is_cash_row = symbol.strip().endswith("*")        # money-market / settlement sweep
         kind, symbol = _classify_symbol(symbol)
 
         if kind == "invalid":
@@ -216,7 +225,11 @@ def parse_positions_csv(file_bytes: bytes) -> dict:
             "account_name": acct_name,
             "is_rsu": False,
             "last_price_usd": last_price,
+            "price_change_usd": None if is_cash_row else _parse_float(price_change_str),
+            "description": description,
+            "is_cash": is_cash_row,
         })
+
 
     rows_skipped = len(skipped_details)
     log.info(

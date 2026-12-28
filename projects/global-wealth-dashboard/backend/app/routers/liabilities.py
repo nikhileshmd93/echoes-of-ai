@@ -7,6 +7,8 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app.models import Liability
 from app.services.fx import get_usd_to_inr
+from app.services.loans import amortize_liabilities
+from datetime import datetime, timezone
 
 router = APIRouter(prefix="/liabilities", tags=["liabilities"])
 
@@ -17,6 +19,7 @@ class LiabilityCreate(BaseModel):
     currency: str = "USD"
     balance: float
     interest_rate: Optional[float] = None
+    emi: Optional[float] = None
     notes: Optional[str] = None
 
 
@@ -26,6 +29,7 @@ class LiabilityUpdate(BaseModel):
     currency: Optional[str] = None
     balance: Optional[float] = None
     interest_rate: Optional[float] = None
+    emi: Optional[float] = None
     notes: Optional[str] = None
 
 
@@ -37,6 +41,8 @@ def _serialize(l: Liability) -> dict:
         "currency": l.currency,
         "balance": l.balance,
         "interest_rate": l.interest_rate,
+        "emi": l.emi,
+        "accrued_on": l.accrued_on,
         "notes": l.notes,
         "created_at": l.created_at.isoformat() if l.created_at else None,
         "updated_at": l.updated_at.isoformat() if l.updated_at else None,
@@ -45,6 +51,7 @@ def _serialize(l: Liability) -> dict:
 
 @router.get("/")
 def list_liabilities(db: Session = Depends(get_db)):
+    amortize_liabilities(db)
     items = db.query(Liability).order_by(Liability.created_at).all()
     fx = get_usd_to_inr(db)
     total_usd = sum(l.balance for l in items if l.currency == "USD")
@@ -59,7 +66,7 @@ def list_liabilities(db: Session = Depends(get_db)):
 
 @router.post("/")
 def create_liability(body: LiabilityCreate, db: Session = Depends(get_db)):
-    l = Liability(**body.model_dump())
+    l = Liability(**body.model_dump(), accrued_on=datetime.now(timezone.utc).date().isoformat())
     db.add(l)
     db.commit()
     db.refresh(l)
@@ -73,6 +80,8 @@ def update_liability(liability_id: int, body: LiabilityUpdate, db: Session = Dep
         raise HTTPException(status_code=404, detail="Liability not found")
     for field, val in body.model_dump(exclude_none=True).items():
         setattr(l, field, val)
+    if body.balance is not None or body.emi is not None:     # a stated balance (or a new EMI) restarts the schedule today
+        l.accrued_on = datetime.now(timezone.utc).date().isoformat()
     db.commit()
     return _serialize(l)
 

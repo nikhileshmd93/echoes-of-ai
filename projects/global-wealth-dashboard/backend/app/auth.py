@@ -59,7 +59,7 @@ _challenges: dict[str, tuple[bytes, float]] = {}  # id -> (challenge, expiry)
 _handoffs: dict[str, float] = {}                  # one-time token -> expiry
 
 # Paths that need a session. Everything else (SPA shell, static files, /auth/*, /health) is public.
-_API_PREFIXES = ("/networth", "/holdings", "/india", "/liabilities", "/goals", "/chat", "/sync", "/docs", "/redoc", "/openapi.json")
+_API_PREFIXES = ("/networth", "/holdings", "/india", "/liabilities", "/goals", "/chat", "/sync", "/cashflows", "/insights", "/backup", "/docs", "/redoc", "/openapi.json")
 
 
 def is_protected(path: str) -> bool:

@@ -1,9 +1,8 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AssetsResponse, IndiaNetWorthResponse, LiabilitiesResponse, NetWorthResponse } from "../api/client";
 
-// Validated palette (dark surface #191919): all checks pass
-// indigo, teal, amber, purple
-const COLORS = ["#6366f1", "#0d9488", "#d97706", "#9333ea"];
+import { BUCKETS, DEFAULT_TARGETS, bucketValues, loadTargets, saveTargets } from "../lib/allocation";
+import { fmtMain } from "../lib/money";
 
 interface Segment {
   label: string;
@@ -11,7 +10,13 @@ interface Segment {
   color: string;
 }
 
+export interface ExtraPage {
+  id: string; title: string; badge?: string | number;
+  badgeTone?: "warn" | "good" | "bad" | "muted"; node: React.ReactNode;
+}
+
 interface Props {
+  extraPages?: ExtraPage[];
   usData: NetWorthResponse | null;
   indiaData: IndiaNetWorthResponse | null;
   assetsData: AssetsResponse | null;
@@ -19,9 +24,7 @@ interface Props {
   fxRate: number | null;
 }
 
-function fmtUsd(v: number) {
-  return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(v);
-}
+const fmtUsd = (v: number) => fmtMain(v);   // follows the Overview's USD / INR switch
 
 function DonutChart({ segments, total }: { segments: Segment[]; total: number }) {
   const [hovered, setHovered] = useState<number | null>(null);
@@ -141,127 +144,244 @@ function DonutChart({ segments, total }: { segments: Segment[]; total: number })
   );
 }
 
-// Simple target allocation for a "balanced growth" investor
-// Surfaced as suggestions, not prescriptions
-const TARGETS: Record<string, number> = {
-  "US Stocks": 50,
-  "India MF": 20,
-  "India Equity": 10,
-  "Manual Assets": 20,
-};
-
-export default function AllocationChart({ usData, indiaData, assetsData, fxRate }: Props) {
+export default function AllocationChart({ usData, indiaData, assetsData, fxRate, extraPages = [] }: Props) {
   const fx = fxRate ?? 84;
 
-  const usUsd = usData?.total_usd ?? 0;
-  const indiaMfUsd = (indiaData?.mf_total_inr ?? 0) / fx;
-  const indiaEqUsd = (indiaData?.equity_total_inr ?? 0) / fx;
-  const manualUsd = (assetsData?.assets ?? []).reduce((s, a) => {
-    return s + (a.currency === "USD" ? a.value : a.value / fx);
-  }, 0);
+  const [targets, setTargets] = useState<Record<string, number>>(loadTargets);
+  useEffect(() => {
+    const f = () => setTargets(loadTargets());
+    window.addEventListener("ow:targets-changed", f);
+    return () => window.removeEventListener("ow:targets-changed", f);
+  }, []);
+  const values = bucketValues(usData, indiaData, assetsData, fx);
 
-  const segments: Segment[] = [
-    { label: "US Stocks",    valueUsd: usUsd,       color: COLORS[0] },
-    { label: "India MF",     valueUsd: indiaMfUsd,  color: COLORS[1] },
-    { label: "India Equity", valueUsd: indiaEqUsd,  color: COLORS[2] },
-    { label: "Manual Assets",valueUsd: manualUsd,   color: COLORS[3] },
-  ].filter(s => s.valueUsd > 0);
+  const segments: Segment[] = BUCKETS
+    .map((b) => ({ label: b.label, valueUsd: values[b.label], color: b.color }))
+    .filter((s) => s.valueUsd > 0);
 
   const total = segments.reduce((s, seg) => s + seg.valueUsd, 0);
 
-  if (total === 0) return null;
+  if (total === 0 && extraPages.length === 0) return null;
 
-  const rebalanceItems = segments.map((seg) => {
-    const actual = (seg.valueUsd / total) * 100;
-    const target = TARGETS[seg.label] ?? null;
-    const diff = target !== null ? actual - target : null;
-    return { ...seg, actual, target, diff };
-  });
+  const legendItems = segments.map((seg) => ({ ...seg, actual: (seg.valueUsd / total) * 100 }));
+
+  // One row per bucket you hold (or have a meaningful target for)
+  const rebalanceItems = BUCKETS
+    .filter((b) => values[b.label] > 0 || targets[b.label] >= 3)
+    .map((b) => {
+      const valueUsd = values[b.label];
+      const actual = (valueUsd / total) * 100;
+      const target = targets[b.label];
+      return { label: b.label, color: b.color, valueUsd, actual, target, diff: actual - target };
+    });
+  const targetSum = BUCKETS.reduce((s, b) => s + (targets[b.label] ?? 0), 0);
+  function setTarget(label: string, v: number) {
+    const next = { ...targets, [label]: Math.max(0, Math.min(100, Math.round(v * 10) / 10)) };
+    setTargets(next); saveTargets(next);
+    window.dispatchEvent(new Event("ow:data-changed"));      // alerts recompute
+  }
+  function resetTargets() { setTargets({ ...DEFAULT_TARGETS }); saveTargets({ ...DEFAULT_TARGETS }); window.dispatchEvent(new Event("ow:data-changed")); }
+
+  const offTarget = rebalanceItems.filter((i) => Math.abs(i.diff) > 5).length;
+
+  const pages: PageDef[] = [
+    ...(total > 0 ? [
+      { id: "alloc", title: "Asset Allocation", node: (
+        <div className="flex flex-col sm:flex-row items-center gap-6">
+          <DonutChart segments={segments} total={total} />
+          <div className="flex-1 w-full space-y-2.5">
+            {legendItems.map((item) => (
+              <div key={item.label}>
+                <div className="flex items-center justify-between mb-1">
+                  <div className="flex items-center gap-2">
+                    <div className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: item.color }} />
+                    <span className="text-xs" style={{ color: "rgb(var(--fg) / 0.8)" }}>{item.label}</span>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs" style={{ color: "rgb(var(--fg) / 0.6)" }}>
+                    <span>{fmtUsd(item.valueUsd)}</span>
+                    <span className="font-semibold" style={{ color: item.color }}>{item.actual.toFixed(1)}%</span>
+                  </div>
+                </div>
+                <div className="h-1.5 rounded-full overflow-hidden" style={{ background: "rgb(var(--fg) / 0.07)" }}>
+                  <div className="h-full rounded-full transition-all duration-500"
+                    style={{ width: `${Math.min(100, item.actual)}%`, background: item.color, opacity: 0.8 }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) },
+      { id: "rebal", title: "Rebalancing", badge: offTarget > 0 ? offTarget : undefined, badgeTone: "warn" as const, node: (
+        <div className="flex flex-col gap-3">
+          <p className="text-xs" style={{ color: "rgb(var(--fg) / 0.5)" }}>
+            Where you are vs a balanced-growth target. Within ±5 points counts as on target.
+          </p>
+          <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-2.5">
+            {rebalanceItems.map((item) => {
+              const isOver = item.diff > 5, isUnder = item.diff < -5, isOk = !isOver && !isUnder;
+              const tone = isOk ? "rgb(var(--fg) / 0.4)" : isOver ? "rgb(var(--accent-soft))" : "#d97706";
+              return (
+                <div key={item.label} className="rounded-xl px-3.5 py-2.5"
+                  style={{
+                    background: isOk ? "rgb(var(--fg) / 0.03)" : isOver ? "rgb(var(--accent) / 0.08)" : "rgba(217,119,6,0.08)",
+                    border: isOk ? "1px solid rgb(var(--fg) / 0.06)" : isOver ? "1px solid rgb(var(--accent) / 0.2)" : "1px solid rgba(217,119,6,0.2)",
+                  }}>
+                  <div className="flex items-center gap-2 text-sm">
+                    <div className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: item.color }} />
+                    <span style={{ color: "rgb(var(--fg) / 0.85)" }}>{item.label}</span>
+                    <span className="ml-auto text-xs font-semibold" style={{ color: tone }}>
+                      {isOk ? "✓ on target" : isOver ? `+${item.diff.toFixed(1)} pts overweight` : `${item.diff.toFixed(1)} pts underweight`}
+                    </span>
+                  </div>
+                  {/* you vs target */}
+                  <div className="relative h-2 rounded-full mt-2.5" style={{ background: "rgb(var(--fg) / 0.08)" }}>
+                    <div className="h-full rounded-full" style={{ width: `${Math.min(100, item.actual)}%`, background: item.color, opacity: 0.85 }} />
+                    <div className="absolute -top-1 w-0.5 h-4 rounded" style={{ left: `calc(${Math.min(100, item.target)}% - 1px)`, background: "rgb(var(--fg) / 0.7)" }} title={`Target ${item.target}%`} />
+                  </div>
+                  <div className="flex justify-between text-[11px] mt-1.5" style={{ color: "rgb(var(--fg) / 0.5)" }}>
+                    <span>You: <strong style={{ color: "rgb(var(--fg) / 0.8)" }}>{item.actual.toFixed(1)}%</strong> · {fmtUsd(item.valueUsd)}</span>
+                    <label className="flex items-center gap-1">Target
+                      <input type="number" min={0} max={100} step={1} value={item.target}
+                        onChange={(e) => setTarget(item.label, parseFloat(e.target.value) || 0)}
+                        aria-label={`${item.label} target percent`}
+                        className="w-12 rounded px-1 py-0.5 text-right outline-none"
+                        style={{ background: "rgb(var(--fg) / 0.07)", color: "rgb(var(--fg) / 0.85)", border: "1px solid rgb(var(--fg) / 0.12)" }} />%
+                    </label>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div className="flex items-center gap-3 text-xs" style={{ color: "rgb(var(--fg) / 0.4)" }}>
+            <span style={{ color: Math.round(targetSum) === 100 ? undefined : "#d97706" }}>
+              Targets add up to {Math.round(targetSum * 10) / 10}%{Math.round(targetSum) === 100 ? "" : " (should be 100%)"}. Edit any target to match your own risk profile.
+            </span>
+            <button onClick={resetTargets} className="ml-auto underline-offset-2 hover:underline" style={{ color: "rgb(var(--fg) / 0.5)" }}>Reset</button>
+          </div>
+        </div>
+      ) },
+    ] : []),
+    ...extraPages,
+  ];
 
   return (
     <div
-      className="rounded-2xl p-5 mb-5"
+      className="rounded-2xl p-5 md:h-full md:flex md:flex-col"
       style={{ background: "rgb(var(--fg) / 0.03)", border: "1px solid rgb(var(--accent) / 0.15)" }}
     >
-      <h3 className="text-sm font-semibold mb-4" style={{ color: "rgb(var(--fg) / 0.8)" }}>
-        Asset Allocation
-      </h3>
+      <Pager pages={pages} />
+    </div>
+  );
+}
 
-      <div className="flex flex-col sm:flex-row items-center gap-6">
-        <DonutChart segments={segments} total={total} />
+type PageDef = ExtraPage;
 
-        {/* Legend */}
-        <div className="flex-1 w-full space-y-2.5">
-          {rebalanceItems.map((item) => (
-            <div key={item.label}>
-              <div className="flex items-center justify-between mb-1">
-                <div className="flex items-center gap-2">
-                  <div className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: item.color }} />
-                  <span className="text-xs" style={{ color: "rgb(var(--fg) / 0.8)" }}>{item.label}</span>
-                </div>
-                <div className="flex items-center gap-2 text-xs" style={{ color: "rgb(var(--fg) / 0.6)" }}>
-                  <span>{fmtUsd(item.valueUsd)}</span>
-                  <span className="font-semibold" style={{ color: item.color }}>
-                    {item.actual.toFixed(1)}%
-                  </span>
-                </div>
-              </div>
-              {/* Bar */}
-              <div className="h-1.5 rounded-full overflow-hidden" style={{ background: "rgb(var(--fg) / 0.07)" }}>
-                <div
-                  className="h-full rounded-full transition-all duration-500"
-                  style={{ width: `${Math.min(100, item.actual)}%`, background: item.color, opacity: 0.8 }}
-                />
-              </div>
-            </div>
-          ))}
-        </div>
+const BADGE_TONES: Record<string, { bg: string; fg: string }> = {
+  warn:  { bg: "rgba(217,119,6,0.9)", fg: "#fff" },
+  good:  { bg: "rgba(16,185,129,0.85)", fg: "#fff" },
+  bad:   { bg: "rgba(239,68,68,0.85)", fg: "#fff" },
+  muted: { bg: "rgb(var(--fg) / 0.12)", fg: "rgb(var(--fg) / 0.7)" },
+};
+
+/** Horizontal scroll-snap pager: two-finger swipe / touch swipe work natively; tabs and arrow keys too. */
+export function Pager({ pages }: { pages: PageDef[] }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [idx, setIdx] = useState(0);
+  const idxRef = useRef(0);
+  idxRef.current = idx;
+  const root = useRef<HTMLDivElement>(null);
+  const go = (i: number) => {
+    const el = ref.current; if (!el) return;
+    el.scrollTo({ left: i * el.clientWidth, behavior: "smooth" });
+  };
+  /** Step one page; past either end it wraps round and sweeps back the other way. */
+  const step = (dir: 1 | -1) => go((idxRef.current + dir + pages.length) % pages.length);
+  const stepRef = useRef(step); stepRef.current = step;
+
+  // Mouse side buttons (back = 3, forward = 4) turn the page while the pointer is over this pager.
+  useEffect(() => {
+    const el = root.current; if (!el) return;
+    const side = (e: MouseEvent) => {
+      if (e.button !== 3 && e.button !== 4) return;
+      e.preventDefault();                                   // keep the browser from navigating back/forward
+      if (e.type === "mouseup" && pages.length > 1) stepRef.current(e.button === 4 ? 1 : -1);
+    };
+    // Plain clicks on empty space: left button = previous page, right button = next page (its context menu is replaced).
+    const INTERACTIVE = "button, a, input, select, textarea, label, summary, [role=button], [role=tab], [data-noswipe]";
+    const free = (e: MouseEvent) => !(e.target as Element).closest?.(INTERACTIVE) && !window.getSelection()?.toString();
+    const left = (e: MouseEvent) => { if (e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && pages.length > 1 && free(e)) stepRef.current(-1); };
+    const right = (e: MouseEvent) => { if (e.shiftKey || e.ctrlKey || pages.length < 2) return; e.preventDefault(); stepRef.current(1); };
+    el.addEventListener("mousedown", side); el.addEventListener("mouseup", side); el.addEventListener("auxclick", side);
+    el.addEventListener("click", left); el.addEventListener("contextmenu", right);
+    return () => { el.removeEventListener("mousedown", side); el.removeEventListener("mouseup", side); el.removeEventListener("auxclick", side); el.removeEventListener("click", left); el.removeEventListener("contextmenu", right); };
+  }, [pages.length]);
+  useEffect(() => {
+    const el = ref.current; if (!el) return;
+    let raf = 0;
+    const onScroll = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => setIdx(Math.round(el.scrollLeft / Math.max(1, el.clientWidth)))); };
+    el.addEventListener("scroll", onScroll, { passive: true });
+
+    // Two-finger trackpad swipe: one gesture = one page. Fingers sliding left (+deltaX with natural scrolling) go forward.
+    let acc = 0, locked = false, idle: number | undefined, lockedUntil = 0, lastSign = 0, lastAbs = 0;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || (acc === 0 && !locked && Math.abs(e.deltaX) < Math.abs(e.deltaY) * 1.3)) return; // vertical scroll / pinch
+      e.preventDefault();                                   // no browser swipe-back, no double scrolling
+      window.clearTimeout(idle);
+      idle = window.setTimeout(() => { acc = 0; locked = false; lastSign = 0; lastAbs = 0; }, 220);
+      // Opposite direction (or a fresh push after momentum decay) = a new gesture, so swiping back works right away.
+      const sign = Math.sign(e.deltaX), abs = Math.abs(e.deltaX);
+      if (sign !== 0 && (lastSign !== 0 && sign !== lastSign && abs >= 12)) {
+        locked = false; lockedUntil = 0; acc = 0;
+      }
+      if (sign !== 0 && (abs >= 12 || sign === lastSign || lastSign === 0)) { lastSign = sign; lastAbs = abs; }
+      if (locked || performance.now() < lockedUntil) return;   // one page per gesture, even if momentum events are sparse
+      acc += e.deltaX;
+      if (Math.abs(acc) >= 100) {
+        const cur = Math.round(el.scrollLeft / Math.max(1, el.clientWidth));
+        const next = Math.max(0, Math.min(pages.length - 1, cur + (acc > 0 ? 1 : -1)));
+        locked = true; acc = 0; lockedUntil = performance.now() + 600;
+        el.scrollTo({ left: next * el.clientWidth, behavior: "smooth" });
+      }
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    const onResize = () => el.scrollTo({ left: idxRef.current * el.clientWidth });
+    window.addEventListener("resize", onResize);
+    return () => { el.removeEventListener("scroll", onScroll); el.removeEventListener("wheel", onWheel); window.removeEventListener("resize", onResize); cancelAnimationFrame(raf); window.clearTimeout(idle); };
+  }, [pages.length]);
+
+  return (
+    <div ref={root} className="md:flex-1 md:min-h-0 md:flex md:flex-col">
+      <div className="flex items-center gap-1 mb-4 overflow-x-auto shrink-0" role="tablist" style={{ scrollbarWidth: "none" }}>
+        {pages.map((pg, i) => (
+          <button key={pg.id} role="tab" aria-selected={idx === i} onClick={() => go(i)}
+            className="relative px-3 py-1.5 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
+            style={{ color: idx === i ? "rgb(var(--fg) / 0.95)" : "rgb(var(--fg) / 0.45)", background: idx === i ? "rgb(var(--fg) / 0.07)" : "transparent" }}>
+            {pg.title}
+            {pg.badge !== undefined && (
+              <span className="ml-1.5 inline-flex items-center justify-center min-w-[16px] h-4 px-1.5 rounded-full text-[10px] font-bold whitespace-nowrap"
+                style={{ background: BADGE_TONES[pg.badgeTone ?? "muted"].bg, color: BADGE_TONES[pg.badgeTone ?? "muted"].fg }}>{pg.badge}</span>
+            )}
+          </button>
+        ))}
+        <span className="ml-auto hidden sm:flex items-center gap-1.5 text-[11px]" style={{ color: "rgb(var(--fg) / 0.35)" }}>
+          {idx < pages.length - 1 ? "Swipe with 2 fingers for more ›" : "‹ Swipe back"}
+        </span>
       </div>
-
-      {/* Rebalancing suggestions */}
-      <div className="mt-5 pt-4" style={{ borderTop: "1px solid rgb(var(--accent) / 0.12)" }}>
-        <div className="text-xs font-semibold mb-3" style={{ color: "rgb(var(--fg) / 0.5)" }}>
-          REBALANCING SIGNALS · vs balanced-growth target
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {rebalanceItems.map((item) => {
-            if (item.diff === null) return null;
-            const isOver = item.diff > 5;
-            const isUnder = item.diff < -5;
-            const isOk = !isOver && !isUnder;
-            return (
-              <div
-                key={item.label}
-                className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs"
-                style={{
-                  background: isOk
-                    ? "rgb(var(--fg) / 0.03)"
-                    : isOver
-                    ? "rgb(var(--accent) / 0.08)"
-                    : "rgba(217,119,6,0.08)",
-                  border: isOk
-                    ? "1px solid rgb(var(--fg) / 0.06)"
-                    : isOver
-                    ? "1px solid rgb(var(--accent) / 0.2)"
-                    : "1px solid rgba(217,119,6,0.2)",
-                }}
-              >
-                <div className="w-2 h-2 rounded-full shrink-0" style={{ background: item.color }} />
-                <span style={{ color: "rgb(var(--fg) / 0.7)" }}>{item.label}</span>
-                <span className="ml-auto font-semibold" style={{
-                  color: isOk ? "rgb(var(--fg) / 0.4)" : isOver ? "rgb(var(--accent-soft))" : "#d97706",
-                }}>
-                  {isOk ? "✓ on target" : isOver
-                    ? `+${item.diff.toFixed(1)}% overweight`
-                    : `${item.diff.toFixed(1)}% underweight`}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-        <p className="text-xs mt-2.5" style={{ color: "rgb(var(--fg) / 0.3)" }}>
-          Target: US 50% · India MF 20% · India Equity 10% · Manual 20% — adjust to your own risk profile.
-        </p>
+      <div
+        ref={ref} tabIndex={0} aria-label="Pages"
+        onKeyDown={(e) => { if (e.key === "ArrowRight") { e.preventDefault(); step(1); } if (e.key === "ArrowLeft") { e.preventDefault(); step(-1); } }}
+        className="flex overflow-x-auto outline-none md:flex-1 md:min-h-0"
+        style={{ scrollSnapType: "x mandatory", overscrollBehaviorX: "contain", scrollbarWidth: "none", msOverflowStyle: "none" }}
+      >
+        {pages.map((pg) => (
+          <div key={pg.id} className="shrink-0 w-full overflow-y-auto max-h-[62vh] md:max-h-none md:h-full" style={{ scrollSnapAlign: "start", scrollSnapStop: "always", scrollbarWidth: "thin" }}>{pg.node}</div>
+        ))}
+      </div>
+      <div className="flex justify-center gap-1.5 mt-3 shrink-0" aria-hidden>
+        {pages.map((pg, i) => (
+          <span key={pg.id} className="h-1.5 rounded-full transition-all"
+            style={{ width: idx === i ? 18 : 6, background: idx === i ? "rgb(var(--accent-soft))" : "rgb(var(--fg) / 0.2)" }} />
+        ))}
       </div>
     </div>
   );

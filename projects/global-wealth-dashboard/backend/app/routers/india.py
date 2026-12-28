@@ -15,6 +15,33 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/india", tags=["india"])
 
 
+_BAD_PASSWORD = ("Wrong password for this PDF. CDSL and CAMS statements are normally locked with your PAN in capital letters, "
+                 "for example ABCDE1234F. Check for stray spaces and try again.")
+
+
+def _is_password_error(exc: BaseException) -> bool:
+    while exc is not None:
+        if "PasswordIncorrect" in type(exc).__name__ or "password" in str(exc).lower():
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def _with_password_variants(parse, password: str | None):
+    """Try the password as typed, then trimmed, then in capitals (PAN passwords are upper case)."""
+    pw = password or None
+    tries = [pw] if not pw else list(dict.fromkeys([pw, pw.strip(), pw.strip().upper()]))
+    last = None
+    for t in tries:
+        try:
+            return parse(t)
+        except Exception as exc:
+            if not _is_password_error(exc):
+                raise
+            last = exc
+    raise last
+
+
 @router.post("/import-cdsl-cas")
 async def import_cdsl_cas(
     file: UploadFile = File(...),
@@ -33,13 +60,16 @@ async def import_cdsl_cas(
         raise HTTPException(status_code=400, detail="File too small — not a valid PDF.")
 
     try:
-        result = parse_cdsl_cas(raw, password=password or None)
+        result = _with_password_variants(lambda pw: parse_cdsl_cas(raw, password=pw), password)
     except Exception as exc:
+        if _is_password_error(exc):
+            raise HTTPException(status_code=422, detail=_BAD_PASSWORD) from exc
         log.exception("CDSL parse error")
         raise HTTPException(status_code=422, detail=f"PDF parsing failed: {exc}") from exc
 
     eq_parsed = result["equity_holdings"]
-    warnings = result["warnings"]
+    # Mutual funds come from MF Central, so a missing MF section in a CDSL statement is not worth warning about
+    warnings = [w for w in result["warnings"] if not w.startswith("No MF holdings")]
 
     if not eq_parsed:
         raise HTTPException(
@@ -126,6 +156,12 @@ async def import_mfcentral_cas(
 
     db.commit()
 
+    from app.services.contrib_history import record_mf
+    record_mf(db, [{
+        "scheme_name": h["scheme_name"], "isin": h.get("isin"), "folio_no": h.get("folio_no"), "units": h["units"],
+        "invested_inr": h.get("invested_inr"), "value_inr": h.get("valuation_inr"),
+    } for h in mf_parsed], now.date())
+
     # Run AMFI refresh to update NAVs for funds that are in AMFI's data.
     # Holdings with a PDF nav but no ISIN (e.g. arbitrage funds absent from
     # AMFI) are skipped by fetch_and_cache_navs, so their PDF NAV is preserved.
@@ -142,6 +178,32 @@ async def import_mfcentral_cas(
         "pages_scanned": result["pages_scanned"],
         "warnings": warnings,
     }
+
+
+@router.post("/import-mf-transactions")
+async def import_mf_transactions(file: UploadFile = File(...), password: str = Form(""), db: Session = Depends(get_db)):
+    """Upload a detailed CAS (the one that lists every purchase and SIP) to get exact returns, SIPs and tax estimates."""
+    from app.services.mf_transactions import parse_detailed_cas
+    from app.services import mf_analytics
+    raw = await file.read()
+    try:
+        res = _with_password_variants(lambda pw: parse_detailed_cas(raw, pw), password)
+    except Exception as exc:
+        if _is_password_error(exc):
+            raise HTTPException(status_code=422, detail=_BAD_PASSWORD) from exc
+        log.exception("Detailed CAS parse error")
+        raise HTTPException(status_code=422, detail=f"Could not read the PDF: {exc}")
+    if not res["transactions"]:
+        raise HTTPException(status_code=422, detail=" ".join(res["warnings"]))
+    added = mf_analytics.store(db, res["transactions"])
+    return {"transactions_found": len(res["transactions"]), "transactions_added": added, "funds": res["funds"]}
+
+
+@router.get("/mf-analytics")
+def mf_analytics_view(db: Session = Depends(get_db)):
+    from app.services import mf_analytics
+    from app.services.mf_snapshot_returns import snapshot_analytics
+    return {"analytics": mf_analytics.analytics(db), "from_files": snapshot_analytics(db)}
 
 
 @router.put("/mf/{holding_id}")

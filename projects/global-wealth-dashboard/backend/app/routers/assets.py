@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 
+import json
+
 import yfinance as yf
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -7,6 +9,8 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.models import ManualAsset
+from app.services.accrual import accrue_assets
+from app.services.property_model import OFF, clean_overrides, estimate, load_params, new_params
 from app.services.fx import get_usd_to_inr
 
 router = APIRouter(prefix="/assets", tags=["assets"])
@@ -22,6 +26,8 @@ class AssetCreate(BaseModel):
     quantity: float | None = None
     unit: str | None = None
     notes: str | None = None
+    rate_pct: float | None = None       # effective annual rate; value grows daily
+    auto_gold: bool = False             # value = grams x market price
 
 
 class AssetUpdate(BaseModel):
@@ -30,6 +36,9 @@ class AssetUpdate(BaseModel):
     quantity: float | None = None
     unit: str | None = None
     notes: str | None = None
+    rate_pct: float | None = None
+    auto_gold: bool | None = None
+    val_model: dict | None = None       # real estate estimate parameters; an empty dict switches it off
 
 
 def _serialize(a: ManualAsset) -> dict:
@@ -42,6 +51,12 @@ def _serialize(a: ManualAsset) -> dict:
         "quantity": a.quantity,
         "unit": a.unit,
         "notes": a.notes,
+        "rate_pct": a.rate_pct,
+        "auto_gold": bool(a.auto_gold),
+        "val_model": load_params(a.val_model),
+        "auto_value": a.category == "real_estate" and not (a.val_model and '"off"' in a.val_model),
+        "estimate": estimate(load_params(a.val_model)) if a.category == "real_estate" else None,
+        "accrued_on": a.accrued_on,
         "created_at": a.created_at.isoformat() if a.created_at else None,
         "updated_at": a.updated_at.isoformat() if a.updated_at else None,
     }
@@ -49,6 +64,7 @@ def _serialize(a: ManualAsset) -> dict:
 
 @router.get("/")
 def list_assets(db: Session = Depends(get_db)):
+    accrue_assets(db)
     assets = db.query(ManualAsset).order_by(ManualAsset.category, ManualAsset.name).all()
     fx_rate = get_usd_to_inr(db)
 
@@ -76,9 +92,15 @@ def list_assets(db: Session = Depends(get_db)):
 def create_asset(data: AssetCreate, db: Session = Depends(get_db)):
     if data.category not in VALID_CATEGORIES:
         raise HTTPException(status_code=400, detail=f"Invalid category. Choose from: {sorted(VALID_CATEGORIES)}")
-    asset = ManualAsset(**data.model_dump())
+    if data.auto_gold and not (data.category == "gold" and data.quantity):
+        raise HTTPException(status_code=400, detail="Automatic gold pricing needs the gold category and a weight in grams.")
+    if data.rate_pct is not None and not (0 <= data.rate_pct <= 100):
+        raise HTTPException(status_code=400, detail="Interest rate must be between 0 and 100.")
+    asset = ManualAsset(**data.model_dump(), accrued_on=datetime.now(timezone.utc).date().isoformat())
     db.add(asset)
     db.commit()
+    if asset.auto_gold:
+        accrue_assets(db)
     db.refresh(asset)
     return _serialize(asset)
 
@@ -88,10 +110,27 @@ def update_asset(asset_id: int, data: AssetUpdate, db: Session = Depends(get_db)
     asset = db.query(ManualAsset).filter(ManualAsset.id == asset_id).first()
     if not asset:
         raise HTTPException(status_code=404, detail="Asset not found")
-    for field, value in data.model_dump(exclude_none=True).items():
+    if data.rate_pct is not None and not (0 <= data.rate_pct <= 100):
+        raise HTTPException(status_code=400, detail="Interest rate must be between 0 and 100.")
+    for field, value in data.model_dump(exclude_none=True, exclude={"val_model"}).items():
         setattr(asset, field, value)
+    today = datetime.now(timezone.utc).date()
+    if "val_model" in data.model_fields_set:             # {} = switch the automatic value off; otherwise on, optionally tuned
+        if asset.category != "real_estate":
+            raise HTTPException(status_code=400, detail="Automatic value is only for real estate.")
+        if not data.val_model and data.val_model is not None:
+            asset.val_model = OFF
+        else:
+            asset.val_model = json.dumps(new_params(asset.value, today, asset.notes, clean_overrides(data.val_model or {})))
+    elif data.value is not None and asset.category == "real_estate" and load_params(asset.val_model):
+        keep = load_params(asset.val_model)               # a new stated value becomes the new anchor
+        asset.val_model = json.dumps(new_params(asset.value, today, asset.notes, keep))
+    if data.value is not None:                               # the user just stated today's value
+        asset.accrued_on = datetime.now(timezone.utc).date().isoformat()
     asset.updated_at = datetime.now(timezone.utc)
     db.commit()
+    if asset.auto_gold or asset.val_model:
+        accrue_assets(db)
     db.refresh(asset)
     return _serialize(asset)
 
