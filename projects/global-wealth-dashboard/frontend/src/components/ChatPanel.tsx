@@ -1,8 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { api } from "../api/client";
+import { api, ChatUsageInfo } from "../api/client";
 import ProposalCard from "./ProposalCard";
+import ModelPicker, { ChatModel, FALLBACK_MODELS, LEVELS, ThinkingLevel, effectiveLevel } from "./ModelPicker";
+import ActionCard from "./ActionCard";
+import AssistantSettings from "./AssistantSettings";
+import { loadTargets } from "../lib/allocation";
+import { SpendBaseline, loadBaseline, loadCredit, loadNotes, loadRedact, loadWebSearch, saveBaseline, saveCredit, saveNotes, saveRedact, saveWebSearch } from "../lib/assistantPrefs";
 
 interface Att {
   name: string;
@@ -11,12 +16,41 @@ interface Att {
   size?: number;
 }
 
+interface ReplyUsage { m: string; i: number; o: number; cr: number; cw: number; s: number; c: number }
+
 interface Message {
   role: "user" | "assistant";
   content: string;
   stopped?: boolean;
   attachments?: Att[];
+  usage?: ReplyUsage;          // tokens and estimated cost of this reply
+  kind?: "briefing";           // computed from your data, no AI used
+  title?: string;              // chat name (kept on the first message)
 }
+
+const USAGE_TAG = "<!--ow-usage:";
+/** The server ends a reply with a hidden usage tag. Hide it (even a half-arrived one) from what's shown. */
+function visibleText(full: string): string {
+  const i = full.indexOf(USAGE_TAG);
+  if (i >= 0) return full.slice(0, i).trimEnd();
+  for (let k = USAGE_TAG.length - 1; k >= 1; k--) if (full.endsWith(USAGE_TAG.slice(0, k))) return full.slice(0, -k);
+  return full;
+}
+function parseUsage(full: string): ReplyUsage | undefined {
+  const m = full.match(/<!--ow-usage:(.*?)-->/s);
+  if (!m) return undefined;
+  try { return JSON.parse(m[1]); } catch { return undefined; }
+}
+const kfmt = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(n));
+const costFmt = (c: number) => (c < 0.01 ? (c === 0 ? "$0.00" : "<$0.01") : `$${c.toFixed(2)}`);
+
+const SLASH = [
+  { cmd: "/briefing", desc: "What changed today, this week and this month (free)", q: "" },
+  { cmd: "/networth", desc: "Net worth with a breakdown by bucket", q: "Give me my current net worth with a breakdown by bucket" },
+  { cmd: "/movers", desc: "Biggest movers today", q: "Which holdings moved the most today, and by how much?" },
+  { cmd: "/rebalance", desc: "What to buy or sell to hit my targets", q: "How much should I buy or sell to hit my targets?" },
+  { cmd: "/fire", desc: "How long until my goal", q: "How long until I reach my goal at my current savings rate?" },
+];
 
 const MAX_FILE = 10 * 1024 * 1024;
 const MAX_FILES = 5;
@@ -72,13 +106,15 @@ function AttChip({ a, onRemove }: { a: Att; onRemove?: () => void }) {
 const MIN_W = 340;
 const MAX_W = 760;
 const DEFAULT_W = 440;
-const MODEL_LABEL = "Sonnet 5.5";
+const MODEL_KEY = "ow_chat_model_v2";
+const THINK_KEY = "ow_chat_thinking";
 
 const SUGGESTIONS = [
+  { icon: "◷", title: "What changed today?", q: "/briefing" },
   { icon: "◎", title: "Net worth snapshot", q: "Give me a snapshot of my net worth with a breakdown by asset class" },
   { icon: "△", title: "Biggest risks", q: "What are the biggest risks or concentrations in my portfolio?" },
   { icon: "↗", title: "FIRE progress", q: "How far am I from FIRE and what would speed it up?" },
-  { icon: "⇄", title: "Rebalancing ideas", q: "Is my allocation balanced? Suggest rebalancing moves" },
+  { icon: "⇄", title: "Rebalance with numbers", q: "How much should I buy or sell to hit my targets?" },
 ];
 
 const ink = "rgb(var(--fg) / 0.92)";
@@ -166,6 +202,7 @@ const mdComponents: Record<string, any> = {
   code: ({ className, children, ...p }: any) => {
     if (/language-chart/.test(className ?? "")) return <MiniChart raw={String(children)} />;
     if (/language-proposal/.test(className ?? "")) return <ProposalCard raw={String(children)} />;
+    if (/language-action/.test(className ?? "")) return <ActionCard raw={String(children)} />;
     if (/language-/.test(className ?? "")) return <code className="block p-3 rounded-lg text-[12px] overflow-x-auto whitespace-pre" style={{ background: "rgb(var(--fg) / 0.07)" }} {...p}>{children}</code>;
     return <code className="px-1.5 py-0.5 rounded-md text-[12px]" style={{ background: "rgb(var(--fg) / 0.09)", color: "rgb(var(--accent-soft))" }} {...p}>{children}</code>;
   },
@@ -264,6 +301,39 @@ export default function ChatPanel({ onOpenChange }: { onOpenChange?: (open: bool
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [followups, setFollowups] = useState<string[]>([]);
+  const [models, setModels] = useState<ChatModel[]>(FALLBACK_MODELS);
+  const [model, setModelState] = useState<string>(() => { try { return localStorage.getItem(MODEL_KEY) || "claude-haiku-5-5"; } catch { return "claude-haiku-5-5"; } });
+  const [thinking, setThinkingState] = useState<ThinkingLevel>(() => { try { const v = localStorage.getItem(THINK_KEY) as ThinkingLevel | null; return v && LEVELS.some((l) => l.id === v) ? v : "off"; } catch { return "off"; } });
+  const chosenModel = models.find((m) => m.id === model) ?? models.find((m) => m.id === "claude-haiku-5-5") ?? models[0];
+  const MODEL_LABEL = chosenModel.name;
+  function pickModel(id: string, lvl: ThinkingLevel) {
+    setModelState(id); setThinkingState(lvl);
+    try { localStorage.setItem(MODEL_KEY, id); localStorage.setItem(THINK_KEY, lvl); } catch { /* ignore */ }
+  }
+  const [webSearch, setWebSearchState] = useState<boolean>(loadWebSearch);
+  const [redact, setRedactState] = useState<boolean>(loadRedact);
+  const [notes, setNotesState] = useState<string[]>(loadNotes);
+  const [usage, setUsage] = useState<ChatUsageInfo | null>(null);
+  const [baseline, setBaselineState] = useState<SpendBaseline | null>(loadBaseline);
+  const [credit, setCreditState] = useState<SpendBaseline | null>(loadCredit);
+  const [renaming, setRenaming] = useState<number | null>(null);
+  const [renameText, setRenameText] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQ, setSearchQ] = useState("");
+  const [slashIdx, setSlashIdx] = useState(0);
+  const setWebSearch = (v: boolean) => { setWebSearchState(v); saveWebSearch(v); };
+  const setRedact = (v: boolean) => { setRedactState(v); saveRedact(v); };
+  const setNotes = (n: string[]) => { saveNotes(n); setNotesState(loadNotes()); };
+  const refreshUsage = (tries = 0, since: string | undefined = baseline?.at, creditSince: string | undefined = credit?.at): void => {
+    api.chatUsage(since, creditSince).then((u) => {
+      setUsage(u);
+      // the Anthropic account totals load in the background (the Keychain may ask for permission): check back
+      if (u.anthropic?.loading && tries < 20) setTimeout(() => refreshUsage(tries + 1, since, creditSince), 3000);
+    }).catch(() => { /* ignore */ });
+  };
+  useEffect(() => { const f = () => { const c = loadCredit(); setCreditState(c); refreshUsage(0, baseline?.at, c?.at); }; window.addEventListener("ow:credit-changed", f); return () => window.removeEventListener("ow:credit-changed", f); }, []);  // eslint-disable-line
+  useEffect(() => { const f = () => setNotesState(loadNotes()); window.addEventListener("ow:notes-changed", f); return () => window.removeEventListener("ow:notes-changed", f); }, []);
+  useEffect(() => { api.chatModels().then((r) => { if (r.models?.length) setModels(r.models); }).catch(() => { /* keep the built-in list */ }); }, []);
   const [pending, setPending] = useState<Att[]>([]);
   const [dragging, setDragging] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -274,6 +344,9 @@ export default function ChatPanel({ onOpenChange }: { onOpenChange?: (open: bool
   const [resizing, setResizing] = useState(false);
   const isMobile = useMedia("(max-width: 767px)");
   const bottomRef = useRef<HTMLDivElement>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const [away, setAway] = useState(false);   // scrolled up from the latest message
+  const jumpToLatest = (smooth = true) => scrollerRef.current?.scrollTo({ top: scrollerRef.current.scrollHeight, behavior: smooth ? "smooth" : "auto" });
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const openRef = useRef(open);
@@ -323,15 +396,34 @@ export default function ChatPanel({ onOpenChange }: { onOpenChange?: (open: bool
     setFollowups([]);
   }
 
+  const modelName = (id: string) => models.find((m) => m.id === id)?.name ?? id.replace("claude-", "");
+
   function downloadHistory() {
-    const lines = messages.map((m) => `[${m.role.toUpperCase()}]\n${m.content}`).join("\n\n---\n\n");
-    const url = URL.createObjectURL(new Blob([lines], { type: "text/plain;charset=utf-8" }));
+    const title = tabLabel(messages, activeSession);
+    const md = `# ${title}\n\n` + messages.map((m) => (m.role === "user"
+      ? `**You:** ${m.content}`
+      : `**Assistant**${m.usage ? ` _(${modelName(m.usage.m)} · ≈ ${costFmt(m.usage.c)})_` : m.kind === "briefing" ? " _(briefing)_" : ""}\n\n${m.content}`)).join("\n\n---\n\n");
+    const url = URL.createObjectURL(new Blob([md], { type: "text/markdown;charset=utf-8" }));
     const a = document.createElement("a");
     a.href = url;
-    a.download = `wealth-chat-${new Date().toISOString().slice(0, 10)}.txt`;
+    a.download = `wealth-chat-${new Date().toISOString().slice(0, 10)}.md`;
     a.click();
     URL.revokeObjectURL(url);
   }
+
+  function commitRename() {
+    if (renaming === null) return;
+    const i = renaming;
+    const t = renameText.trim().slice(0, 40);
+    setSessions((prev) => { const n = [...prev]; if (n[i]?.length) n[i] = [{ ...n[i][0], title: t || undefined }, ...n[i].slice(1)]; return n; });
+    setRenaming(null);
+  }
+
+  const snippet = (text: string, q: string) => {
+    const at = text.toLowerCase().indexOf(q);
+    const from = Math.max(0, at - 28);
+    return (from > 0 ? "…" : "") + text.slice(from, at + q.length + 48).replace(/[*_`#>|]+/g, "").replace(/\s+/g, " ") + (at + q.length + 48 < text.length ? "…" : "");
+  };
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: loading ? "auto" : "smooth", block: "end" });
@@ -340,6 +432,15 @@ export default function ChatPanel({ onOpenChange }: { onOpenChange?: (open: bool
   useEffect(() => {
     if (open) inputRef.current?.focus();
   }, [open]);
+
+  // Opening the panel or switching chats lands on the latest message, not the top.
+  useEffect(() => {
+    if (!open) return;
+    const go = () => jumpToLatest(false);
+    go();
+    const t = window.setTimeout(go, 80);   // again once the panel animation and markdown have laid out
+    return () => window.clearTimeout(t);
+  }, [open, activeSession]);
 
   function resizeInput() {
     const t = inputRef.current;
@@ -379,8 +480,8 @@ export default function ChatPanel({ onOpenChange }: { onOpenChange?: (open: bool
     if ((!text && !atts.length) || loading) return;
     const idx = activeSession;
     const newMessages: Message[] = [...base, { role: "user", content: text, ...(atts.length ? { attachments: atts } : {}) }];
-    const setAssistant = (content: string, stopped = false) =>
-      setSessions((s) => { const n = [...s]; n[idx] = [...newMessages, { role: "assistant", content, stopped }]; return n; });
+    const setAssistant = (content: string, stopped = false, usage?: ReplyUsage) =>
+      setSessions((s) => { const n = [...s]; n[idx] = [...newMessages, { role: "assistant", content, stopped, ...(usage ? { usage } : {}) }]; return n; });
 
     setInput("");
     setPending([]);
@@ -400,18 +501,22 @@ export default function ChatPanel({ onOpenChange }: { onOpenChange?: (open: bool
         const content = (m.content || "(see attachment)") + (lost.length ? `\n[Earlier attached: ${lost.join(", ")}]` : "");
         return { role: m.role, content, ...(m.role === "user" && toApi(m.attachments).length ? { attachments: toApi(m.attachments) } : {}) };
       });
-      const stream = await api.chatMessage(text || "Please review the attached file(s) and tell me what's relevant to my finances.", history, ctrl.signal, toApi(atts));
+      const stream = await api.chatMessage(text || "Please review the attached file(s) and tell me what's relevant to my finances.", history, ctrl.signal, toApi(atts), { model: chosenModel.id, thinking: effectiveLevel(chosenModel, thinking), targets: loadTargets(), notes: notes.join("\n"), redact, web_search: webSearch, credit });
       const reader = stream.getReader();
       const decoder = new TextDecoder();
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         full += decoder.decode(value, { stream: true });
-        setAssistant(full);
+        setAssistant(visibleText(full));
       }
+      const u = parseUsage(full);
+      full = visibleText(full);
+      setAssistant(full, false, u);
       ok = full.trim().length > 0;
+      if (u) refreshUsage();
     } catch (e) {
-      if (ctrl.signal.aborted) setAssistant(full, true);
+      if (ctrl.signal.aborted) setAssistant(visibleText(full), true);
       else setAssistant(`**Something went wrong.** ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       abortRef.current = null;
@@ -445,6 +550,19 @@ export default function ChatPanel({ onOpenChange }: { onOpenChange?: (open: bool
     setTimeout(() => inputRef.current?.focus(), 0);
   }
 
+  /** "What changed": computed from your data on the server, no model call and no cost. */
+  async function showBriefing() {
+    if (loading) return;
+    const idx = activeSession;
+    const base = messages;
+    const ask: Message = { role: "user", content: "What changed in my portfolio?" };
+    const put = (content: string) => setSessions((p) => { const n = [...p]; n[idx] = [...base, ask, { role: "assistant", content, kind: "briefing" }]; return n; });
+    setInput(""); setFollowups([]); setLoading(true); put("");
+    try { put((await api.chatBriefing(loadTargets())).markdown); }
+    catch (e) { put(`**Couldn't build the briefing.** ${e instanceof Error ? e.message : String(e)}`); }
+    finally { setLoading(false); }
+  }
+
   // Keep latest run in a ref for global events
   const runRef = useRef(run);
   runRef.current = run;
@@ -460,6 +578,7 @@ export default function ChatPanel({ onOpenChange }: { onOpenChange?: (open: bool
     }
     function onChat(e: Event) {
       const d = (e as CustomEvent).detail ?? {};
+      if (d.toggle) toggleOpen(!openRef.current);
       if (d.open) toggleOpen(true);
       if (d.text) {
         if (d.send) runRef.current(d.text, messagesRef.current);
@@ -472,14 +591,26 @@ export default function ChatPanel({ onOpenChange }: { onOpenChange?: (open: bool
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const slashMatches = input.startsWith("/") && !input.includes(" ") ? SLASH.filter((x) => x.cmd.startsWith(input.toLowerCase())) : [];
+  function chooseSlash(item: (typeof SLASH)[number]) {
+    setInput("");
+    if (item.cmd === "/briefing") showBriefing(); else send(item.q);
+  }
+
   function handleKey(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (slashMatches.length) {
+      if (e.key === "ArrowDown") { e.preventDefault(); setSlashIdx((i) => (i + 1) % slashMatches.length); return; }
+      if (e.key === "ArrowUp") { e.preventDefault(); setSlashIdx((i) => (i - 1 + slashMatches.length) % slashMatches.length); return; }
+      if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); chooseSlash(slashMatches[Math.min(slashIdx, slashMatches.length - 1)]); return; }
+      if (e.key === "Escape") { e.preventDefault(); setInput(""); return; }
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       send();
     }
   }
 
-  const tabLabel = (s: Message[], i: number) => (s.length ? s[0].content.slice(0, 22) + (s[0].content.length > 22 ? "…" : "") : "New chat") || `Chat ${i + 1}`;
+  const tabLabel = (s: Message[], i: number) => (s.length ? s[0].title || s[0].content.slice(0, 22) + (s[0].content.length > 22 ? "…" : "") : "New chat") || `Chat ${i + 1}`;
   const lastUserIdx = messages.map((m) => m.role).lastIndexOf("user");
 
   return (
@@ -489,11 +620,11 @@ export default function ChatPanel({ onOpenChange }: { onOpenChange?: (open: bool
           onClick={() => toggleOpen(true)}
           title="Open Wealth Assistant (⌘/)"
           aria-label="Open Wealth Assistant"
-          className="launcher fixed bottom-5 right-5 z-50 flex items-center gap-2.5 pl-2.5 pr-4 h-11 rounded-full transition-transform hover:scale-[1.05] active:scale-95"
+          className="launcher fixed bottom-5 right-5 z-50 md:hidden flex items-center gap-2.5 pl-2.5 pr-4 h-11 rounded-full transition-transform hover:scale-[1.05] active:scale-95"
           style={{ background: "rgb(var(--panel) / 0.92)", border: "1px solid rgb(var(--accent-soft) / 0.4)", boxShadow: "0 8px 30px rgb(var(--accent) / 0.35)", backdropFilter: "blur(12px)" }}
         >
           <span className="launcher-orb w-7 h-7 rounded-full flex items-center justify-center" style={{ background: accent }}><Sparkle size={13} className="sparkle-idle" /></span>
-          <span className="text-sm font-medium" style={{ color: ink }}>Ask the assistant</span>
+          <span className="text-sm font-medium" style={{ color: ink }}>Ask Optimus</span>
           {messages.length > 0 && <span className="w-1.5 h-1.5 rounded-full" style={{ background: "#34d399" }} />}
         </button>
       )}
@@ -558,10 +689,13 @@ export default function ChatPanel({ onOpenChange }: { onOpenChange?: (open: bool
                 <svg {...svgProps} className="ml-auto shrink-0" style={{ color: dim }}><polyline points="6 9 12 15 18 9" /></svg>
               </button>
               {messages.length > 0 && (
-                <IconBtn title="Download chat" onClick={downloadHistory}>
+                <IconBtn title="Export chat as Markdown" onClick={downloadHistory}>
                   <svg {...svgProps}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></svg>
                 </IconBtn>
               )}
+              <IconBtn title="Search chats" onClick={() => { setSearchOpen((o) => !o); setSearchQ(""); }}>
+                <svg {...svgProps}><circle cx="11" cy="11" r="7" /><line x1="21" y1="21" x2="16.5" y2="16.5" /></svg>
+              </IconBtn>
               <IconBtn title="New chat" onClick={newChat} disabled={loading}>
                 <svg {...svgProps}><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
               </IconBtn>
@@ -577,9 +711,17 @@ export default function ChatPanel({ onOpenChange }: { onOpenChange?: (open: bool
                       ? { background: "rgb(var(--accent) / 0.25)", border: "1px solid rgb(var(--accent-soft) / 0.5)" }
                       : { background: "rgb(var(--fg) / 0.04)", border: "1px solid transparent" }}
                   >
-                    <button onClick={() => !loading && (setActiveSession(i), setFollowups([]))} className="text-xs pl-3 pr-1.5 py-1.5 whitespace-nowrap" style={{ color: i === activeSession ? "rgb(var(--fg))" : dim }}>
-                      {tabLabel(s, i)}
-                    </button>
+                    {renaming === i ? (
+                      <input autoFocus value={renameText} onChange={(e) => setRenameText(e.target.value)} onBlur={commitRename} maxLength={40} aria-label="Chat name"
+                        onKeyDown={(e) => { if (e.key === "Enter") commitRename(); if (e.key === "Escape") setRenaming(null); }}
+                        className="text-xs ml-2 mr-1 my-1 px-2 py-0.5 w-32 rounded-md outline-none text-fg" style={{ background: "rgb(var(--fg) / 0.1)" }} />
+                    ) : (
+                      <button onClick={() => !loading && (setActiveSession(i), setFollowups([]))}
+                        onDoubleClick={() => { if (s.length) { setRenaming(i); setRenameText(tabLabel(s, i)); } }} title="Double-click to rename"
+                        className="text-xs pl-3 pr-1.5 py-1.5 whitespace-nowrap" style={{ color: i === activeSession ? "rgb(var(--fg))" : dim }}>
+                        {tabLabel(s, i)}
+                      </button>
+                    )}
                     <button onClick={() => deleteSession(i)} aria-label="Delete chat" title="Delete chat" className="w-5 h-5 mr-1 rounded-full text-[11px] flex items-center justify-center opacity-40 hover:opacity-100 hover:bg-fg/10" style={{ color: dim }}>×</button>
                   </span>
                 ))}
@@ -587,8 +729,34 @@ export default function ChatPanel({ onOpenChange }: { onOpenChange?: (open: bool
             )}
           </div>
 
+          {searchOpen && (
+            <div className="shrink-0 px-3 py-2" style={{ borderBottom: "1px solid rgb(var(--fg) / 0.07)", background: "rgb(var(--fg) / 0.02)" }}>
+              <input autoFocus value={searchQ} onChange={(e) => setSearchQ(e.target.value)} placeholder="Search all your chats" aria-label="Search chats"
+                onKeyDown={(e) => { if (e.key === "Escape") setSearchOpen(false); }}
+                className="w-full rounded-lg px-3 py-1.5 text-[13px] outline-none text-fg placeholder:text-fg/30" style={{ background: "rgb(var(--fg) / 0.06)", border: "1px solid rgb(var(--fg) / 0.1)" }} />
+              {searchQ.trim() && (() => {
+                const q = searchQ.trim().toLowerCase();
+                const hits = sessions.flatMap((ss, si) => ss.map((m, k) => ({ si, k, m })).filter((x) => x.m.content.toLowerCase().includes(q)).slice(0, 2)).slice(0, 10);
+                return hits.length === 0 ? <p className="text-[12px] mt-2 px-1" style={{ color: dim }}>No chats mention “{searchQ.trim()}”.</p> : (
+                  <ul className="mt-2 flex flex-col gap-0.5 max-h-56 overflow-y-auto">
+                    {hits.map((h) => (
+                      <li key={`${h.si}-${h.k}`}>
+                        <button onClick={() => { setActiveSession(h.si); setSearchOpen(false); setFollowups([]); }} className="w-full text-left rounded-md px-2 py-1.5 hover:bg-fg/5">
+                          <span className="block text-[11px] font-semibold" style={{ color: "rgb(var(--accent-soft))" }}>{tabLabel(sessions[h.si], h.si)} · {h.m.role === "user" ? "you" : "assistant"}</span>
+                          <span className="block text-[12px]" style={{ color: "rgb(var(--fg) / 0.7)" }}>{snippet(h.m.content, q)}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                );
+              })()}
+            </div>
+          )}
+
           {/* Messages */}
-          <div className="flex-1 overflow-y-auto px-4 py-5" style={{ scrollbarWidth: "thin" }}>
+          <div className="relative flex-1 min-h-0 flex flex-col">
+          <div ref={scrollerRef} className="flex-1 overflow-y-auto px-4 py-5" style={{ scrollbarWidth: "thin" }}
+            onScroll={(e) => { const el = e.currentTarget; setAway(el.scrollHeight - el.scrollTop - el.clientHeight > 160); }}>
             {messages.length === 0 ? (
               <div className="flex flex-col items-center pt-8">
                 <div className="hero-orb w-14 h-14 rounded-2xl flex items-center justify-center mb-4" style={{ background: accent, boxShadow: "0 8px 32px rgb(var(--accent) / 0.5)" }}>
@@ -602,7 +770,7 @@ export default function ChatPanel({ onOpenChange }: { onOpenChange?: (open: bool
                   {SUGGESTIONS.map((s, si) => (
                     <button
                       key={s.title}
-                      onClick={() => send(s.q)}
+                      onClick={() => (s.q === "/briefing" ? showBriefing() : send(s.q))}
                       className="rise text-left p-3 rounded-xl transition-all hover:-translate-y-0.5 active:scale-95"
                       style={{ animationDelay: `${120 + si * 70}ms`, background: "rgb(var(--fg) / 0.04)", border: "1px solid rgb(var(--fg) / 0.08)" }}
                     >
@@ -663,6 +831,13 @@ export default function ChatPanel({ onOpenChange }: { onOpenChange?: (open: bool
                         )}
                         {streaming && m.content !== "" && <span className="inline-block w-0.5 h-4 ml-0.5 align-middle" style={{ background: "rgb(var(--accent-soft))", animation: "blink 1s infinite" }} />}
                         {m.stopped && <div className="text-[11px] mt-1" style={{ color: dim }}>Stopped</div>}
+                        {!streaming && (m.usage || m.kind === "briefing") && (
+                          <div className="mt-1.5 text-[10.5px] tabular-nums" style={{ color: "rgb(var(--fg) / 0.35)" }}
+                            title={m.usage ? `Input ${m.usage.i} · from cache ${m.usage.cr} · cached ${m.usage.cw} · output ${m.usage.o}${m.usage.s ? ` · ${m.usage.s} web search` : ""}. Cost is an estimate.` : undefined}>
+                            {m.kind === "briefing" ? "Briefing · calculated from your data, no AI cost"
+                              : `${modelName(m.usage!.m)} · ${kfmt(m.usage!.i + m.usage!.cr + m.usage!.cw)} in · ${kfmt(m.usage!.o)} out · ≈ ${costFmt(m.usage!.c)}${m.usage!.s ? ` · ${m.usage!.s} search` : ""}`}
+                          </div>
+                        )}
                         {!streaming && m.content !== "" && (
                           <div className="mt-1.5 -ml-2 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                             <CopyButton text={m.content} />
@@ -692,12 +867,31 @@ export default function ChatPanel({ onOpenChange }: { onOpenChange?: (open: bool
             )}
             <div ref={bottomRef} />
           </div>
+          {away && messages.length > 0 && (
+            <button onClick={() => jumpToLatest()} aria-label="Scroll to latest message" title="Jump to latest"
+              className="absolute bottom-3 left-1/2 -translate-x-1/2 w-9 h-9 rounded-full flex items-center justify-center transition-transform hover:scale-105"
+              style={{ background: "rgb(var(--panel))", border: "1px solid rgb(var(--accent-soft) / 0.45)", boxShadow: "0 6px 20px rgb(0 0 0 / 0.35)", color: "rgb(var(--accent-soft))" }}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M6 13l6 6 6-6" /></svg>
+            </button>
+          )}
+          </div>
 
           {/* Composer */}
           <div className="shrink-0 px-4 pb-4 pt-2" style={{ paddingBottom: "max(1rem, env(safe-area-inset-bottom))" }}>
             {fileError && <p className="text-[11px] mb-1.5 px-1" role="alert" style={{ color: "#f87171" }}>{fileError}</p>}
+            {slashMatches.length > 0 && (
+              <div role="listbox" aria-label="Commands" className="mb-2 rounded-xl overflow-hidden" style={{ background: "rgb(var(--fg) / 0.05)", border: "1px solid rgb(var(--fg) / 0.1)" }}>
+                {slashMatches.map((c, i) => (
+                  <button key={c.cmd} role="option" aria-selected={i === slashIdx} onMouseEnter={() => setSlashIdx(i)} onClick={() => chooseSlash(c)}
+                    className="w-full flex items-baseline gap-3 px-3 py-2 text-left transition-colors" style={{ background: i === Math.min(slashIdx, slashMatches.length - 1) ? "rgb(var(--accent) / 0.16)" : "transparent" }}>
+                    <span className="text-[13px] font-semibold" style={{ color: "rgb(var(--accent-soft))" }}>{c.cmd}</span>
+                    <span className="text-[11.5px]" style={{ color: dim }}>{c.desc}</span>
+                  </button>
+                ))}
+              </div>
+            )}
             <div
-              className="rounded-2xl p-2 transition-colors focus-within:border-indigo-400/60"
+              className="relative rounded-2xl p-2 transition-colors focus-within:border-indigo-400/60"
               style={{ background: "rgb(var(--fg) / 0.05)", border: "1px solid rgb(var(--fg) / 0.1)" }}
             >
               {pending.length > 0 && (
@@ -732,9 +926,15 @@ export default function ChatPanel({ onOpenChange }: { onOpenChange?: (open: bool
                 </button>
               )}
               </div>
+              <div className="flex items-center gap-0.5 pt-1.5 mt-1" style={{ borderTop: "1px solid rgb(var(--fg) / 0.06)" }}>
+                <ModelPicker models={models} model={chosenModel.id} level={thinking} onChange={pickModel} disabled={loading} />
+                <AssistantSettings webSearch={webSearch} onWebSearch={setWebSearch} redact={redact} onRedact={setRedact} notes={notes} onNotes={setNotes} usage={usage} onOpen={() => refreshUsage()} baseline={baseline}
+                  onBaseline={(b) => { setBaselineState(b); saveBaseline(b); refreshUsage(0, b?.at, credit?.at); }}
+                  credit={credit} onCredit={(c) => { saveCredit(c); }} />
+              </div>
             </div>
             <p className="text-[10.5px] text-center mt-2 hidden sm:block" style={{ color: "rgb(var(--fg) / 0.3)" }}>
-              Enter to send · Shift+Enter new line · drop or paste files · {MODEL_LABEL} can make mistakes
+              Enter to send · Shift+Enter new line · drop or paste files · Claude can make mistakes
             </p>
           </div>
         </div>
@@ -754,12 +954,13 @@ export default function ChatPanel({ onOpenChange }: { onOpenChange?: (open: bool
         @keyframes pop { 0% { transform: scale(.4); opacity:0;} 60% { transform: scale(1.12);} 100% { transform: scale(1); opacity:1;} }
         .panel-in { animation: panel-in .32s cubic-bezier(.2,.8,.2,1); }
         .rise { animation: rise .35s cubic-bezier(.2,.8,.2,1) both; }
-        .launcher { animation: pop .4s cubic-bezier(.2,.8,.2,1), ring 2.4s 0.6s infinite; }
+        /* Calm at rest: one entrance pop, then still. The glow only shows on hover. */
+        .launcher { animation: pop .4s cubic-bezier(.2,.8,.2,1); }
+        .launcher:hover { box-shadow: 0 0 0 4px rgb(var(--accent) / .16), 0 8px 28px rgb(var(--accent) / .32); }
         .launcher:hover .sparkle-idle { animation: spin-pop .7s ease; }
         .launcher:active .sparkle-idle { animation: spin-pop .4s ease; }
-        .sparkle-idle { animation: twinkle 3s ease-in-out infinite; }
-        .hero-orb { animation: float 3.6s ease-in-out infinite, glow 2.4s infinite; }
-        .hero-orb .sparkle-idle { animation: twinkle 2s ease-in-out infinite; }
+        .sparkle-idle { animation: none; }
+        .hero-orb { animation: float 5s ease-in-out infinite; }
         .hdr-btn:hover .sparkle-hdr { animation: spin-pop .7s ease; }
         .hdr-btn:active .sparkle-hdr { animation: spin-pop .35s ease; }
         .sparkle-think { animation: think 1.4s linear infinite; }

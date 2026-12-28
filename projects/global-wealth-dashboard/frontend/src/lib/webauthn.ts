@@ -99,7 +99,7 @@ export function returnOrigin(): string | null {
     const r = new URLSearchParams(window.location.search).get("return");
     if (!r) return null;
     const u = new URL(r);
-    if (!["wealth.local"].includes(u.hostname) || !["http:", "https:"].includes(u.protocol)) return null;
+    if (!["optimus.wealth", "wealth.local"].includes(u.hostname) || !["http:", "https:"].includes(u.protocol)) return null;
     return u.origin;
   } catch { return null; }
 }

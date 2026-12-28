@@ -30,7 +30,7 @@ export default function CommandPalette({ open, onClose, onNavigate, onSetTheme, 
   const all = useMemo<Cmd[]>(() => [
     { id: "go-overview", group: "Go to", label: "Overview", run: () => onNavigate("overview") },
     { id: "go-us", group: "Go to", label: "US Holdings", run: () => onNavigate("us") },
-    { id: "go-india", group: "Go to", label: "India", run: () => onNavigate("india") },
+    { id: "go-india", group: "Go to", label: "India Holdings", run: () => onNavigate("india") },
     { id: "sync", group: "Actions", label: "Sync prices", run: onSync },
     { id: "export", group: "Actions", label: "Export CSV", run: onExport },
     { id: "privacy", group: "Actions", label: "Toggle privacy mode", hint: "Blur amounts", run: onTogglePrivacy },

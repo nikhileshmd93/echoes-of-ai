@@ -52,7 +52,7 @@ function TouchIdScreen({ setup, onDone }: { setup: boolean; onDone: () => void }
     setBusy(true); setErr(null);
     try {
       await (setup ? registerPasskey() : loginWithPasskey());
-      if (returnOrigin() && (await handBack())) return; // off to wealth.local with the session
+      if (returnOrigin() && (await handBack())) return; // off to optimus.wealth with the session
       onDone();
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -70,7 +70,7 @@ function TouchIdScreen({ setup, onDone }: { setup: boolean; onDone: () => void }
 
   return (
     <Shell
-      title={setup ? "Protect your dashboard" : "Global Wealth Dashboard"}
+      title={setup ? "Protect your dashboard" : "Optimus Wealth"}
       subtitle={setup ? "Register your fingerprint. It will be the only way to unlock this Mac." : "Use Touch ID to unlock."}
       icon={<Fingerprint />}
     >
@@ -124,7 +124,7 @@ function PasswordScreen({ status, onDone }: { status: AuthStatus; onDone: () => 
     </Shell>;
   }
   return (
-    <Shell title="Global Wealth Dashboard" subtitle="Sign in to continue." icon={lock}>
+    <Shell title="Optimus Wealth" subtitle="Sign in to continue." icon={lock}>
       <form onSubmit={submit} className="space-y-3" aria-label="Sign in">
         <input value={user} onChange={(e) => setUser(e.target.value)} autoComplete="username" autoCapitalize="none" autoCorrect="off" placeholder="Username" aria-label="Username" className={field} style={fs} autoFocus />
         <div className="relative">

@@ -1,7 +1,10 @@
-import { useMemo, useState } from "react";
+import { fromInr, priceInr, numInr } from "../lib/money";
+import { Fragment, useMemo, useState } from "react";
 import { api, IndiaMFHolding } from "../api/client";
 
 import { fuzzyMatch } from "./SearchBar";
+import { Delta, WeightBar } from "./tableKit";
+import HoldingPerformance from "./HoldingPerformance";
 
 interface Props {
   holdings: IndiaMFHolding[];
@@ -10,9 +13,6 @@ interface Props {
   onClearFilter?: () => void;
 }
 
-function fmtInr(v: number) {
-  return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(v);
-}
 function fmtUnits(v: number) {
   return new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 }).format(v);
 }
@@ -91,9 +91,12 @@ function EditModal({ holding, onClose, onSave }: {
 }
 
 export default function IndiaMFTable({ holdings, onRefresh, filterQuery, onClearFilter }: Props) {
+  const [open, setOpen] = useState<Set<number>>(new Set());
+  const toggle = (id: number) => setOpen((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const [editing, setEditing] = useState<IndiaMFHolding | null>(null);
   const [sortKey, setSortKey] = useState<SortKey>("value_inr");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
+  const [q, setQ] = useState("");
 
   async function handleDelete(h: IndiaMFHolding) {
     if (!confirm(`Delete ${h.scheme_name}?`)) return;
@@ -143,6 +146,10 @@ export default function IndiaMFTable({ holdings, onRefresh, filterQuery, onClear
     );
   }
 
+  const shown = q.trim() ? displayed.filter((h) => fuzzyMatch(h.scheme_name, q) || fuzzyMatch(h.isin ?? "", q) || fuzzyMatch(h.folio_no ?? "", q)) : displayed;
+  const total = holdings.reduce((s, h) => s + (h.value_inr ?? 0), 0);
+  const maxW = Math.max(0, ...shown.map((h) => (total > 0 ? ((h.value_inr ?? 0) / total) * 100 : 0)));
+
   return (
     <>
       {filterQuery && onClearFilter && (
@@ -152,16 +159,24 @@ export default function IndiaMFTable({ holdings, onRefresh, filterQuery, onClear
           <button onClick={onClearFilter} className="ml-auto text-base leading-none" style={{ color: "rgb(var(--fg) / 0.45)" }}>×</button>
         </div>
       )}
-      <div className="overflow-x-auto">
+      <div className="flex items-center gap-3 px-4 pt-3 pb-2">
+        <div className="relative">
+          <svg className="absolute left-2.5 top-1/2 -translate-y-1/2 text-fg/40" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><circle cx="11" cy="11" r="7" /><line x1="21" y1="21" x2="16.5" y2="16.5" /></svg>
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search" aria-label="Search holdings"
+            className="pl-8 pr-3 py-1.5 w-52 rounded-lg text-xs outline-none text-fg placeholder:text-fg/35"
+            style={{ background: "rgb(var(--fg) / 0.06)", border: "1px solid rgb(var(--fg) / 0.1)" }} />
+        </div>
+        <span className="ml-auto text-xs tabular-nums" style={{ color: "rgb(var(--fg) / 0.5)" }}>{shown.length} of {holdings.length}</span>
+      </div>
+      <div className="hidden md:block overflow-auto max-h-[68vh]">
         <table className="min-w-full text-sm">
-          <thead className="text-fg/75 uppercase text-xs tracking-wide" style={{ borderBottom: "1px solid rgb(var(--fg) / 0.07)" }}>
+          <thead className="text-fg/55 uppercase text-[11px] tracking-wide sticky top-0 z-10" style={{ borderBottom: "1px solid rgb(var(--fg) / 0.07)", background: "rgb(var(--panel) / 0.97)" }}>
             <tr>
               <th className="px-4 py-3 text-left">
                 <button onClick={() => handleSort("scheme_name")} className="flex items-center hover:text-fg/85 uppercase">
                   Scheme <SortIcon active={sortKey === "scheme_name"} dir={sortDir} />
                 </button>
               </th>
-              <th className="px-4 py-3 text-left">Folio</th>
               <th className="px-4 py-3 text-right">
                 <button onClick={() => handleSort("units")} className="flex items-center ml-auto hover:text-fg/85 uppercase">
                   Units <SortIcon active={sortKey === "units"} dir={sortDir} />
@@ -186,37 +201,37 @@ export default function IndiaMFTable({ holdings, onRefresh, filterQuery, onClear
             </tr>
           </thead>
           <tbody>
-            {displayed.map((h) => {
+            {shown.map((h) => {
               const pnlPct =
                 h.pnl_inr !== null && h.cost_inr
                   ? ((h.pnl_inr / h.cost_inr) * 100).toFixed(1)
                   : null;
 
               return (
-                <tr key={h.id} className="group hover:bg-fg/5 transition-colors" style={{ borderTop: "1px solid rgb(var(--fg) / 0.05)" }}>
+                <Fragment key={h.id}>
+                <tr className="group hover:bg-fg/5 transition-colors cursor-pointer" aria-expanded={open.has(h.id)} onClick={() => toggle(h.id)} style={{ borderTop: "1px solid rgb(var(--fg) / 0.05)", background: open.has(h.id) ? "rgb(var(--fg) / 0.03)" : undefined }}>
                   <td className="px-4 py-3">
+                    <div className="flex items-start gap-2">
+                    <span className={`text-fg/40 text-[10px] mt-1 transition-transform ${open.has(h.id) ? "rotate-90" : ""}`}>▶</span>
+                    <div className="min-w-0">
                     <p className="font-medium text-fg/90 leading-tight">{h.scheme_name}</p>
-                    {h.isin && <p className="text-xs text-fg/75 mt-0.5">{h.isin}</p>}
+                    <p className="text-[11px] text-fg/45 mt-0.5">{[h.folio_no ? `Folio ${h.folio_no}` : null, h.isin].filter(Boolean).join(" · ")}</p>
+                    </div>
+                    </div>
                   </td>
-                  <td className="px-4 py-3 text-fg/65 text-xs">{h.folio_no || "—"}</td>
                   <td className="px-4 py-3 text-right text-fg/75">{fmtUnits(h.units)}</td>
                   <td className="px-4 py-3 text-right text-fg/75">
-                    {h.nav_inr !== null ? `₹${h.nav_inr.toFixed(4)}` : "—"}
+                    {h.nav_inr !== null ? priceInr(h.nav_inr, 4) : "—"}
                     {h.nav_date && <span className="block text-xs text-fg/25">{h.nav_date}</span>}
                   </td>
-                  <td className="px-4 py-3 text-right font-medium text-fg">
-                    {h.value_inr !== null ? fmtInr(h.value_inr) : "—"}
+                  <td className="px-4 py-3 text-right">
+                    <div className="font-semibold text-fg tabular-nums leading-tight">{h.value_inr !== null ? fromInr(h.value_inr) : "—"}</div>
+                    {h.value_inr !== null && <div className="mt-1"><WeightBar pct={total > 0 ? (h.value_inr / total) * 100 : 0} max={maxW} /></div>}
                   </td>
                   <td className="px-4 py-3 text-right">
-                    {h.pnl_inr !== null ? (
-                      <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${h.pnl_inr >= 0 ? "text-emerald-400" : "text-red-400"}`}
-                        style={{ background: h.pnl_inr >= 0 ? "rgba(16,185,129,0.15)" : "rgba(239,68,68,0.15)" }}>
-                        {h.pnl_inr >= 0 ? "+" : "−"}{fmtInr(Math.abs(h.pnl_inr))}
-                        {pnlPct && <span className="opacity-70">· {pnlPct}%</span>}
-                      </span>
-                    ) : <span className="text-fg/50 text-xs">—</span>}
+                    <Delta amount={h.pnl_inr} pct={pnlPct !== null ? parseFloat(pnlPct) : null} fmt={fromInr} />
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
                     <div className="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                       <button onClick={() => setEditing(h)} className="p-1.5 rounded hover:bg-orange-50 text-gray-400 hover:text-orange-600 transition-colors" title="Edit">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -233,11 +248,50 @@ export default function IndiaMFTable({ holdings, onRefresh, filterQuery, onClear
                     </div>
                   </td>
                 </tr>
+                {open.has(h.id) && (
+                  <tr><td colSpan={6} className="p-0">
+                    <HoldingPerformance noun="NAV" load={() => api.getIndiaMFPerformance(h.id)} fmt={(v) => priceInr(v, 4)} conv={numInr} avgCost={h.avg_cost_inr}
+            position={[
+              { label: "Units", value: fmtUnits(h.units) },
+              ...(h.value_inr !== null ? [{ label: "Value", value: fromInr(h.value_inr) }] : []),
+              ...(h.cost_inr ? [{ label: "Invested", value: fromInr(h.cost_inr) }] : []),
+              ...(h.avg_cost_inr ? [{ label: "Average cost (NAV)", value: priceInr(h.avg_cost_inr, 4) }] : []),
+              ...(h.pnl_inr !== null ? [{ label: "Total P&L", value: `${h.pnl_inr >= 0 ? "+" : "−"}${fromInr(Math.abs(h.pnl_inr))}${h.cost_inr ? ` (${h.pnl_inr >= 0 ? "+" : "−"}${Math.abs(h.pnl_inr / h.cost_inr * 100).toFixed(1)}%)` : ""}`, tone: (h.pnl_inr >= 0 ? "up" : "down") as "up" | "down" }] : []),
+            ]} />
+                  </td></tr>
+                )}
+                </Fragment>
               );
             })}
           </tbody>
         </table>
       </div>
+
+      <ul className="md:hidden">
+        {shown.map((h) => (
+          <li key={h.id} style={{ borderTop: "1px solid rgb(var(--fg) / 0.06)" }}>
+            <div onClick={() => setEditing(h)} className="flex items-center justify-between gap-3 px-4 py-3">
+            <div className="min-w-0">
+              <div className="font-medium text-fg text-sm truncate">{h.scheme_name}</div>
+              <div className="text-[11px] text-fg/45 truncate">{`${fmtUnits(h.units)} units`}</div>
+              <button onClick={(e) => { e.stopPropagation(); toggle(h.id); }} aria-expanded={open.has(h.id)} className="mt-1 text-[11px] font-medium text-indigo-400">{open.has(h.id) ? "Hide chart ▴" : "Chart & details ▾"}</button>
+            </div>
+            <div className="text-right shrink-0">
+              <div className="tabular-nums text-sm font-semibold text-fg">{h.value_inr !== null ? fromInr(h.value_inr) : "—"}</div>
+              {h.pnl_inr !== null && <div className={`text-[11px] tabular-nums ${h.pnl_inr >= 0 ? "text-emerald-400" : "text-red-400"}`}>{h.pnl_inr >= 0 ? "+" : "−"}{fromInr(Math.abs(h.pnl_inr))}</div>}
+            </div>
+            </div>
+            {open.has(h.id) && (
+              <HoldingPerformance noun="NAV" load={() => api.getIndiaMFPerformance(h.id)} fmt={(v) => priceInr(v, 4)} conv={numInr} avgCost={h.avg_cost_inr}
+                position={[
+                  { label: "Units", value: fmtUnits(h.units) },
+                  ...(h.value_inr !== null ? [{ label: "Value", value: fromInr(h.value_inr) }] : []),
+                  ...(h.avg_cost_inr ? [{ label: "Average cost", value: priceInr(h.avg_cost_inr, 4) }] : []),
+                ]} />
+            )}
+          </li>
+        ))}
+      </ul>
 
       {editing && (
         <EditModal

@@ -1,6 +1,6 @@
 {
-  "name": "Global Wealth Dashboard",
-  "short_name": "Wealth",
+  "name": "Optimus Wealth",
+  "short_name": "Optimus",
   "description": "Personal wealth dashboard",
   "start_url": "/",
   "display": "standalone",

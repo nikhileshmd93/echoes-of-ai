@@ -1,2 +1,7 @@
 
 .ow_auth.json
+
+# Daily backups, weekly digest and exported backups hold your data
+backups/
+digest.json
+*.owbackup

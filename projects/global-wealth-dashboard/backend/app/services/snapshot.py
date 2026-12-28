@@ -9,6 +9,8 @@ from app.models import (
     IndiaEquityHolding, Liability, ManualAsset, MFHolding,
     NAVCache, NetWorthSnapshot, PriceCache, StockHolding,
 )
+from app.services.accrual import accrue_assets
+from app.services.loans import amortize_liabilities
 from app.services.fx import get_usd_to_inr
 
 log = logging.getLogger(__name__)
@@ -16,6 +18,11 @@ log = logging.getLogger(__name__)
 
 def take_snapshot(db: Session) -> None:
     try:
+        try:
+            accrue_assets(db)
+            amortize_liabilities(db)
+        except Exception as exc:                     # a failed accrual must not block the snapshot
+            log.warning("Asset accrual failed: %s", exc)
         fx = get_usd_to_inr(db) or 84.0
         today = datetime.now(timezone.utc).date().isoformat()
 

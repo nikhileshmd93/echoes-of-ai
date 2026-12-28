@@ -34,21 +34,28 @@ export default function ThemePicker({ theme, onSetTheme }: { theme: string; onSe
       </button>
       {open && (
         <div
-          className="absolute right-0 top-full mt-2 w-52 rounded-xl p-1.5 z-[60]"
-          style={{ background: "rgb(var(--panel) / 0.97)", border: "1px solid rgb(var(--fg) / 0.12)", boxShadow: "0 16px 48px rgb(0 0 0 / 0.35)", backdropFilter: "blur(16px)" }}
+          role="menu" aria-label="Themes"
+          className="absolute right-0 top-full mt-2 w-[19rem] max-w-[calc(100vw-24px)] rounded-xl p-2 z-[60]"
+          style={{ background: "rgb(var(--panel))", border: "1px solid rgb(var(--fg) / 0.12)", boxShadow: "0 16px 48px rgb(0 0 0 / 0.4)" }}
         >
-          <p className="px-2.5 pt-1.5 pb-1 text-[10px] font-bold uppercase tracking-widest" style={{ color: "rgb(var(--fg) / 0.4)" }}>Theme</p>
-          {THEMES.map((t) => (
-            <button
-              key={t.id}
-              onClick={() => { onSetTheme(t.id); setOpen(false); }}
-              className="w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-sm transition-colors hover:bg-fg/5"
-              style={{ color: "rgb(var(--fg) / 0.85)", background: t.id === theme ? "rgb(var(--accent) / 0.15)" : undefined }}
-            >
-              <span className="w-5 h-5 rounded-full shrink-0" style={{ background: `linear-gradient(135deg, ${t.swatch[0]}, ${t.swatch[1]})`, boxShadow: "0 0 0 2px rgb(var(--fg) / 0.12)" }} />
-              <span className="flex-1 text-left">{t.name}</span>
-              {t.id === theme && <span style={{ color: "rgb(var(--accent-soft))" }}>✓</span>}
-            </button>
+          {([["Dark", true], ["Light", false]] as const).map(([label, dark]) => (
+            <div key={label} className={dark ? "" : "mt-2"}>
+              <p className="px-1.5 pt-1 pb-1.5 text-[10px] font-bold uppercase tracking-widest" style={{ color: "rgb(var(--fg) / 0.4)" }}>{label}</p>
+              <div className="grid grid-cols-2 gap-1">
+                {THEMES.filter((t) => t.dark === dark).map((t) => (
+                  <button
+                    key={t.id} role="menuitemradio" aria-checked={t.id === theme}
+                    onClick={() => { onSetTheme(t.id); setOpen(false); }}
+                    className="flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-[13px] transition-colors hover:bg-fg/5"
+                    style={{ color: "rgb(var(--fg) / 0.85)", background: t.id === theme ? "rgb(var(--accent) / 0.15)" : undefined, outline: t.id === theme ? "1px solid rgb(var(--accent) / 0.45)" : undefined }}
+                  >
+                    <span className="w-5 h-5 rounded-full shrink-0" style={{ background: `linear-gradient(135deg, ${t.swatch[0]}, ${t.swatch[1]})`, boxShadow: "0 0 0 2px rgb(var(--fg) / 0.12)" }} />
+                    <span className="flex-1 text-left truncate">{t.name}</span>
+                    {t.id === theme && <span aria-hidden style={{ color: "rgb(var(--accent-soft))" }}>✓</span>}
+                  </button>
+                ))}
+              </div>
+            </div>
           ))}
         </div>
       )}

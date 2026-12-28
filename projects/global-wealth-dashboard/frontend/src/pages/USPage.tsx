@@ -1,12 +1,16 @@
+import { fmtMain } from "../lib/money";
 import { useState } from "react";
-import { AssetsResponse, HoldingCreate, HoldingUpdate, LiabilitiesResponse, NetWorthResponse } from "../api/client";
+import { api, AssetsResponse, HoldingCreate, HoldingUpdate, LiabilitiesResponse, NetWorthResponse } from "../api/client";
 import AddHoldingForm from "../components/AddHoldingForm";
 import CollapsibleSection from "../components/CollapsibleSection";
+import SummaryCard, { FlipCard } from "../components/Kpi";
+import USInsights from "../components/USInsights";
 import HoldingsTable from "../components/HoldingsTable";
 import LiabilitiesSection from "../components/LiabilitiesSection";
 import ManualAssetsSection from "../components/ManualAssetsSection";
 import { SkeletonCard, SkeletonTableGroup } from "../components/Skeleton";
 import USImportModal from "../components/USImportModal";
+import { ACCOUNT_TYPE_LABELS, ACCOUNT_TYPE_BAR } from "../lib/accountTypes";
 
 interface Props {
   usData: NetWorthResponse | null;
@@ -22,31 +26,12 @@ interface Props {
   onClearFilter?: () => void;
 }
 
-const fmtUsd = (v: number) =>
-  new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(v);
 
-const ACCOUNT_TYPE_LABELS: Record<string, string> = {
-  taxable: "Taxable", roth_ira: "Roth IRA", ira: "IRA", "401k": "401(k)", hsa: "HSA",
-};
-const ACCOUNT_TYPE_LABEL_COLOR: Record<string, string> = {
-  taxable: "text-blue-400",
-  roth_ira: "text-violet-400",
-  ira: "text-indigo-400",
-  "401k": "text-emerald-400",
-  hsa: "text-amber-400",
-};
-const ACCOUNT_TYPE_BAR: Record<string, string> = {
-  taxable: "bg-blue-500", roth_ira: "bg-violet-500", ira: "bg-indigo-500",
-  "401k": "bg-emerald-500", hsa: "bg-amber-500",
-};
-const ACCOUNT_TYPE_ACCENT: Record<string, string> = {
-  taxable: "bg-blue-500", roth_ira: "bg-violet-500", ira: "bg-indigo-500",
-  "401k": "bg-emerald-500", hsa: "bg-amber-500",
-};
 
 export default function USPage({ usData, loadUS, onAdd, onUpdate, onDelete, assetsData, loadAssets, liabilitiesData, loadLiabilities, filterQuery, onClearFilter }: Props) {
   const [showImport, setShowImport] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
+  const [detail, setDetail] = useState(false);
   const isLoading = usData === null;
 
   const accountTotals = usData?.holdings.reduce<Record<string, number>>((acc, h) => {
@@ -54,6 +39,8 @@ export default function USPage({ usData, loadUS, onAdd, onUpdate, onDelete, asse
     return acc;
   }, {}) ?? {};
   const accountEntries = Object.entries(accountTotals).sort((a, b) => b[1] - a[1]);
+  // ESPP is listed as a bucket under All Positions only, not as a KPI card
+  const cardEntries = accountEntries.filter(([t]) => t !== "espp");
   const holdingsTotal = usData?.total_usd ?? 0;
 
   const nonRealEstateUsd = (assetsData?.assets ?? [])
@@ -68,11 +55,16 @@ export default function USPage({ usData, loadUS, onAdd, onUpdate, onDelete, asse
   const usPnlPct = usCostBasis > 0 ? ((usPnl / usCostBasis) * 100).toFixed(1) : null;
   const hasUsPnlData = holdingsWithCost.length > 0;
 
+  const dayRows = (usData?.holdings ?? []).filter((h) => h.day_change_usd != null);
+  const dayChange = dayRows.reduce((s, h) => s + h.day_change_usd!, 0);
+  const dayBase = dayRows.reduce((s, h) => s + h.value_usd, 0) - dayChange;
+  const signed = (v: number) => `${v >= 0 ? "+" : "−"}${fmtMain(Math.abs(v))}`;
+
   return (
     <div className="px-4 md:px-8 py-8 flex flex-col gap-6">
 
       {/* Page header */}
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
         <div>
           <h1 className="text-2xl font-bold text-fg tracking-tight">US Holdings</h1>
           {usData && (
@@ -81,7 +73,7 @@ export default function USPage({ usData, loadUS, onAdd, onUpdate, onDelete, asse
             </p>
           )}
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => setShowAdd((x) => !x)}
             className="flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-lg transition-colors"
@@ -117,98 +109,52 @@ export default function USPage({ usData, loadUS, onAdd, onUpdate, onDelete, asse
         onExternalClose={() => setShowAdd(false)}
       />
 
-      {/* Stats hero */}
+      {/* KPIs */}
       {isLoading ? (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="md:col-span-2"><SkeletonCard lines={2} /></div>
-          <SkeletonCard lines={2} />
-        </div>
+        <SkeletonCard lines={4} />
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {/* Total portfolio card — indigo glass */}
-          <div className="md:col-span-2 rounded-2xl p-6 text-fg relative overflow-hidden"
-            style={{ background: "rgb(var(--accent) / 0.1)", backdropFilter: "blur(20px)", WebkitBackdropFilter: "blur(20px)", border: "1px solid rgb(var(--accent) / 0.25)", boxShadow: "0 8px 40px rgb(var(--accent) / 0.18), inset 0 1px 0 rgb(var(--accent) / 0.3)" }}>
-            <div className="absolute -right-8 -bottom-8 w-48 h-48 rounded-full" style={{ background: "rgb(var(--accent) / 0.1)" }} />
-            <div className="absolute -right-4 -top-4 w-32 h-32 rounded-full" style={{ background: "rgba(139,92,246,0.08)" }} />
-            <p className="text-xs font-bold text-indigo-300/60 uppercase tracking-widest mb-2">Total US Portfolio</p>
-            <p className="text-4xl font-black tracking-tighter num leading-none">{fmtUsd(totalUsd)}</p>
-            {nonRealEstateUsd > 0 && (
-              <p className="text-sm text-indigo-300/70 mt-1">
-                {fmtUsd(holdingsTotal)} holdings + {fmtUsd(nonRealEstateUsd)} other assets
-              </p>
-            )}
-            <div className="mt-4 flex flex-wrap gap-x-5 gap-y-1 text-sm text-indigo-200/70">
-              <span>{usData!.holdings.length} positions</span>
-              <span>·</span>
-              <span>{accountEntries.length} account{accountEntries.length !== 1 ? "s" : ""}</span>
-              {usData!.holdings.length > 0 && (
-                <>
-                  <span>·</span>
-                  <span>Largest: {[...usData!.holdings].sort((a, b) => b.value_usd - a.value_usd)[0]?.ticker}</span>
-                </>
-              )}
-            </div>
-          </div>
-
-          {/* P&L card */}
-          <div className="rounded-2xl p-6"
-            style={{ background: "rgb(var(--fg) / 0.04)", backdropFilter: "blur(20px)", WebkitBackdropFilter: "blur(20px)", border: "1px solid rgb(var(--fg) / 0.1)", boxShadow: "0 8px 32px rgba(0,0,0,0.35)" }}>
-            <p className="text-xs font-bold text-fg/60 uppercase tracking-widest mb-3">Portfolio P&amp;L</p>
-            {!hasUsPnlData ? (
-              <div className="flex flex-col gap-1.5 mt-2">
-                <p className="text-sm text-fg/70">No cost basis data</p>
-                <p className="text-xs text-fg/55">Edit holdings to add avg cost</p>
-              </div>
-            ) : (
-              <>
-                <p className={`text-3xl font-black tracking-tight num leading-none ${usPnl >= 0 ? "text-emerald-400" : "text-red-400"}`}>
-                  {usPnl >= 0 ? "+" : "−"}{fmtUsd(Math.abs(usPnl))}
-                </p>
-                {usPnlPct && (
-                  <p className={`text-sm font-semibold mt-1 ${usPnl >= 0 ? "text-emerald-400/70" : "text-red-400/70"}`}>
-                    {usPnl >= 0 ? "▲" : "▼"} {Math.abs(Number(usPnlPct))}% return
-                  </p>
-                )}
-                <p className="text-xs text-fg/55 mt-3 pt-3" style={{ borderTop: "1px solid rgb(var(--fg) / 0.08)" }}>
-                  {holdingsWithCost.length} of {usData!.holdings.length} tracked
-                </p>
-              </>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Account type breakdown */}
-      {isLoading ? (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          {Array.from({ length: 4 }).map((_, i) => <SkeletonCard key={i} lines={2} />)}
-        </div>
-      ) : accountEntries.length > 0 && (
-        <div className={`grid gap-4 ${accountEntries.length <= 2 ? "grid-cols-2" : accountEntries.length === 3 ? "grid-cols-3" : "grid-cols-2 md:grid-cols-4"}`}>
-          {accountEntries.map(([type, total]) => {
-            const pct = holdingsTotal > 0 ? (total / holdingsTotal) * 100 : 0;
-            const posCount = usData!.holdings.filter((h) => h.account_type === type).length;
-            return (
-              <div key={type} className="relative rounded-2xl hover:-translate-y-0.5 transition-all duration-200 p-5 overflow-hidden"
-                style={{ background: "rgb(var(--fg) / 0.04)", backdropFilter: "blur(20px)", WebkitBackdropFilter: "blur(20px)", border: "1px solid rgb(var(--fg) / 0.1)", boxShadow: "0 8px 32px rgba(0,0,0,0.3)" }}>
-                <div className={`absolute left-0 top-0 bottom-0 w-1 rounded-l-2xl ${ACCOUNT_TYPE_ACCENT[type] ?? "bg-gray-400"}`} />
-                <div className="pl-2">
-                  <div className="flex items-center justify-between mb-2">
-                    <p className={`text-xs font-bold uppercase tracking-wide ${ACCOUNT_TYPE_LABEL_COLOR[type] ?? "text-fg/50"}`}>
-                      {ACCOUNT_TYPE_LABELS[type] ?? type}
-                    </p>
-                    <span className="text-xs text-fg/55 font-medium">{posCount} pos</span>
-                  </div>
-                  <p className="text-2xl font-bold text-fg num">{fmtUsd(total)}</p>
-                  <div className="mt-3 h-1.5 rounded-full overflow-hidden" style={{ background: "rgb(var(--fg) / 0.08)" }}>
-                    <div className={`h-full rounded-full transition-all duration-700 ${ACCOUNT_TYPE_BAR[type] ?? "bg-gray-400"}`} style={{ width: `${pct}%` }} />
-                  </div>
-                  <p className="text-xs text-fg/60 mt-1.5 font-medium">{pct.toFixed(1)}% of portfolio</p>
+          <FlipCard flipped={detail}
+            back={
+              <section className="rounded-3xl p-5 md:p-7"
+                style={{ background: "radial-gradient(120% 90% at 100% 0%, rgb(var(--accent) / 0.13), transparent 55%), linear-gradient(180deg, rgb(var(--fg) / 0.055), rgb(var(--fg) / 0.02))", border: "1px solid rgb(var(--fg) / 0.1)", boxShadow: "0 24px 48px -28px rgba(0,0,0,0.55)" }}>
+                <div className="flex items-center justify-between gap-3 mb-5">
+                  <h2 className="font-bold text-fg text-base">US details</h2>
+                  <button onClick={() => setDetail(false)} className="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold"
+                    style={{ background: "rgb(var(--accent) / 0.2)", color: "rgb(var(--accent-soft))", border: "1px solid rgb(var(--accent) / 0.3)" }}>‹ Back to summary</button>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+                {detail && <USInsights />}
+              </section>
+            }
+            front={
+          <SummaryCard action={{ label: "Investing, dividends & market", onClick: () => setDetail(true), icon: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/></svg> }} stats={[
+            { label: "Total US portfolio", value: fmtMain(totalUsd),
+              foot: nonRealEstateUsd > 0 ? `incl. ${fmtMain(nonRealEstateUsd)} other assets` : `${usData!.holdings.length} positions` },
+            dayRows.length > 0
+              ? { label: "Today", up: dayChange >= 0, value: signed(dayChange),
+                  chip: dayBase > 0 ? `${dayChange >= 0 ? "▲" : "▼"} ${Math.abs((dayChange / dayBase) * 100).toFixed(2)}%` : undefined, foot: "vs last close" }
+              : { label: "Today", value: "—", foot: "Sync to get price changes" },
+            hasUsPnlData
+              ? { label: "Total profit & loss", up: usPnl >= 0, value: signed(usPnl),
+                  chip: usPnlPct ? `${usPnl >= 0 ? "▲" : "▼"} ${Math.abs(Number(usPnlPct))}%` : undefined, foot: "all time" }
+              : { label: "Total profit & loss", value: "—", foot: "Add avg cost to your holdings" },
+            { label: "Invested", value: hasUsPnlData ? fmtMain(usCostBasis) : "—",
+              foot: `${holdingsWithCost.length} of ${usData!.holdings.length} positions have a cost` },
+          ]} accounts={cardEntries.map(([type, total]) => {
+              const count = usData!.holdings.filter((h) => h.account_type === type).length;
+              const priced = holdingsWithCost.filter((h) => h.account_type === type);
+              const cost = priced.reduce((s, h) => s + h.avg_cost_usd! * h.quantity, 0);
+              const diff = priced.reduce((s, h) => s + h.value_usd, 0) - cost;
+              return {
+                key: type,
+                label: ACCOUNT_TYPE_LABELS[type] ?? type,
+                value: fmtMain(total),
+                note: `${count} position${count === 1 ? "" : "s"}`,
+                pct: holdingsTotal > 0 ? (total / holdingsTotal) * 100 : 0,
+                bar: ACCOUNT_TYPE_BAR[type] ?? "bg-gray-400",
+                gain: cost > 0 ? { up: diff >= 0, text: `${signed(diff)} (${Math.abs((diff / cost) * 100).toFixed(1)}%)` } : undefined,
+              };
+            })} />
+            } />
       )}
 
       {/* All Positions */}

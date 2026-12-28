@@ -4,7 +4,7 @@ import { api } from "../api/client";
 interface Change { field: string; before: unknown; after: unknown }
 interface Proposal {
   id: string;
-  entity: "asset" | "liability" | "goal";
+  entity: "asset" | "liability" | "goal" | "holding";
   action: "create" | "update" | "delete";
   target_id: number | null;
   title: string;
@@ -34,18 +34,20 @@ const API: Record<Proposal["entity"], { create: (b: any) => Promise<any>; update
   asset: { create: api.createAsset, update: api.updateAsset, remove: api.deleteAsset },
   liability: { create: api.createLiability, update: api.updateLiability, remove: api.deleteLiability },
   goal: { create: api.createGoal, update: api.updateGoal, remove: api.deleteGoal },
+  holding: { create: api.addHolding, update: api.updateHolding, remove: api.deleteHolding },
 };
 
 const LABEL: Record<string, string> = {
   category: "Category", name: "Name", currency: "Currency", value: "Value", quantity: "Quantity", unit: "Unit", notes: "Notes",
   balance: "Balance", interest_rate: "Interest rate", target_usd: "Target", monthly_savings_usd: "Monthly savings",
+  ticker: "Ticker", avg_cost_usd: "Avg cost", brokerage: "Brokerage", account_type: "Account type", account_name: "Account",
 };
-const MONEY = new Set(["value", "balance", "target_usd", "monthly_savings_usd"]);
+const MONEY = new Set(["value", "balance", "target_usd", "monthly_savings_usd", "avg_cost_usd"]);
 
 function fmt(field: string, v: unknown, currency: string, entity: string): string {
   if (v === null || v === undefined || v === "") return "—";
   if (MONEY.has(field) && typeof v === "number") {
-    const cur = field === "target_usd" || field === "monthly_savings_usd" || entity === "goal" ? "USD" : currency;
+    const cur = field === "target_usd" || field === "monthly_savings_usd" || field === "avg_cost_usd" || entity === "goal" || entity === "holding" ? "USD" : currency;
     return new Intl.NumberFormat(cur === "INR" ? "en-IN" : "en-US", { style: "currency", currency: cur, maximumFractionDigits: 2 }).format(v);
   }
   if (field === "interest_rate" && typeof v === "number") return `${v}%`;

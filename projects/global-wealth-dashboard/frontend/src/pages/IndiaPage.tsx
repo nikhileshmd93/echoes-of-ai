@@ -1,3 +1,5 @@
+import { altFromInr, fromInr } from "../lib/money";
+import SummaryCard, { FlipCard } from "../components/Kpi";
 import { useEffect, useRef, useState } from "react";
 import { api, AssetsResponse, IndiaNetWorthResponse, LiabilitiesResponse } from "../api/client";
 import { useToast } from "../components/Toast";
@@ -5,6 +7,7 @@ import CollapsibleSection from "../components/CollapsibleSection";
 import IndiaEquityTable from "../components/IndiaEquityTable";
 import IndiaImportModal from "../components/IndiaImportModal";
 import IndiaMFTable from "../components/IndiaMFTable";
+import MFInsights from "../components/MFInsights";
 import LiabilitiesSection from "../components/LiabilitiesSection";
 import ManualAssetsSection from "../components/ManualAssetsSection";
 import { SkeletonCard } from "../components/Skeleton";
@@ -21,15 +24,16 @@ interface Props {
   onClearFilter?: () => void;
 }
 
-const fmtInr = (v: number) =>
-  new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(v);
-const fmtUsd = (v: number) =>
-  new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(v);
+
+// Backend timestamps are UTC but may omit the "Z"; treat them as UTC either way.
+function ageDays(isoDate: string): number {
+  const utc = /(Z|[+-]\d\d:?\d\d)$/.test(isoDate) ? isoDate : isoDate + "Z";
+  return Math.max(0, Math.floor((Date.now() - new Date(utc).getTime()) / 86_400_000));
+}
 
 function importAge(isoDate: string | null | undefined): string | null {
   if (!isoDate) return null;
-  const diffMs = Date.now() - new Date(isoDate).getTime();
-  const days = Math.floor(diffMs / 86_400_000);
+  const days = ageDays(isoDate);
   if (days === 0) return "today";
   if (days === 1) return "yesterday";
   if (days < 7) return `${days}d ago`;
@@ -41,10 +45,10 @@ function importAge(isoDate: string | null | undefined): string | null {
 function ImportAgeBadge({ isoDate, staleAfterDays = 35 }: { isoDate: string | null | undefined; staleAfterDays?: number }) {
   const label = importAge(isoDate);
   if (!label) return null;
-  const days = isoDate ? Math.floor((Date.now() - new Date(isoDate).getTime()) / 86_400_000) : 0;
+  const days = isoDate ? ageDays(isoDate) : 0;
   const stale = days >= staleAfterDays;
   return (
-    <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${
+    <span className={`text-xs px-2 py-0.5 rounded-full font-medium whitespace-nowrap ${
       stale
         ? "text-amber-400"
         : "text-fg/60"
@@ -58,7 +62,7 @@ function PnlPill({ value }: { value: number }) {
   const pos = value >= 0;
   return (
     <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${pos ? "bg-green-50 dark:bg-green-900/40 text-green-700 dark:text-green-400" : "bg-red-50 dark:bg-red-900/40 text-red-600 dark:text-red-400"}`}>
-      {pos ? "+" : "−"}{fmtInr(Math.abs(value))}
+      {pos ? "+" : "−"}{fromInr(Math.abs(value))}
     </span>
   );
 }
@@ -130,6 +134,7 @@ export default function IndiaPage({ indiaData, loadIndia, fxRate, assetsData, lo
   const [showImport, setShowImport] = useState(false);
   const [importSource, setImportSource] = useState<ImportSource>("cdsl");
   const [mfOpen, setMfOpen] = useState(false);
+  const [mfDetail, setMfDetail] = useState(false);
   const [equityOpen, setEquityOpen] = useState(false);
   const isMfOpen = filterQuery ? true : mfOpen;
   const isEquityOpen = filterQuery ? true : equityOpen;
@@ -145,6 +150,15 @@ export default function IndiaPage({ indiaData, loadIndia, fxRate, assetsData, lo
   const totalInr = (indiaData?.total_inr ?? 0) + nonRealEstateInr;
   const totalUsd = fxRate && totalInr > 0 ? totalInr / fxRate : (indiaData?.total_usd ?? 0);
 
+  const totalPnl = mfPnl + eqPnl;
+  const priced = [
+    ...(indiaData?.mf_holdings ?? []).map((h) => ({ value: h.value_inr, pnl: h.pnl_inr })),
+    ...(indiaData?.equity_holdings ?? []).map((h) => ({ value: h.value_inr, pnl: h.pnl_inr })),
+  ].filter((h) => h.pnl != null && h.value != null);
+  const pricedCount = priced.length;
+  const invested = priced.reduce((s, h) => s + h.value! - h.pnl!, 0);
+  const signed = (v: number) => `${v >= 0 ? "+" : "−"}${fromInr(Math.abs(v))}`;
+
   function openImport(source: ImportSource) {
     setImportSource(source);
     setShowImport(true);
@@ -154,17 +168,17 @@ export default function IndiaPage({ indiaData, loadIndia, fxRate, assetsData, lo
     <div className="px-4 md:px-8 py-8 flex flex-col gap-6">
 
       {/* Page header */}
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
         <div>
           <h1 className="text-2xl font-bold text-fg tracking-tight">India Holdings</h1>
           {indiaData && hasIndia && (
             <p className="text-sm text-fg/70 mt-0.5">
-              <span className="text-fg/80 font-semibold num">{fmtInr(totalInr)}</span>
-              {totalUsd > 0 && <span className="ml-1.5">{fmtUsd(totalUsd)}</span>}
+              <span className="text-fg/80 font-semibold num">{fromInr(totalInr)}</span>
+              {totalUsd > 0 && <span className="ml-1.5 num">{altFromInr(totalInr)}</span>}
             </p>
           )}
         </div>
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           {(indiaData?.last_mf_imported_at || indiaData?.last_equity_imported_at) && (
             <div className="flex items-center gap-1.5 text-xs text-fg/60">
               <span>Last import</span>
@@ -225,129 +239,69 @@ export default function IndiaPage({ indiaData, loadIndia, fxRate, assetsData, lo
         </div>
       ) : (
         <>
-          {/* Stats hero */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {/* Total — orange glass card */}
-            <div className="md:col-span-2 rounded-2xl p-6 text-fg relative overflow-hidden"
-              style={{ background: "rgba(249,115,22,0.1)", backdropFilter: "blur(20px)", WebkitBackdropFilter: "blur(20px)", border: "1px solid rgba(249,115,22,0.25)", boxShadow: "0 8px 40px rgba(249,115,22,0.18), inset 0 1px 0 rgba(249,115,22,0.3)" }}>
-              <div className="absolute -right-8 -bottom-8 w-48 h-48 rounded-full" style={{ background: "rgba(249,115,22,0.1)" }} />
-              <div className="absolute -right-4 -top-4 w-32 h-32 rounded-full" style={{ background: "rgba(251,146,60,0.08)" }} />
-              <p className="text-xs font-bold text-orange-300/60 uppercase tracking-widest mb-2">Total India Portfolio</p>
-              <p className="text-4xl font-black tracking-tighter num leading-none">{fmtInr(totalInr)}</p>
-              {nonRealEstateInr > 0 && (
-                <p className="text-sm text-orange-300/70 mt-1">
-                  {fmtInr(indiaData!.total_inr)} holdings + {fmtInr(nonRealEstateInr)} other assets
-                </p>
-              )}
-              <div className="mt-4 flex flex-wrap gap-x-5 gap-y-1 text-sm text-orange-200/70">
-                {totalUsd > 0 && <span>{fmtUsd(totalUsd)}</span>}
-                {fxRate && <><span>·</span><span>₹{fxRate.toFixed(2)} / USD</span></>}
-                <span>·</span>
-                <span>{indiaData!.mf_holdings.length + indiaData!.equity_holdings.length} holdings</span>
-              </div>
-            </div>
-
-            {/* P&L card */}
-            <div className="rounded-2xl p-6"
-              style={{ background: "rgb(var(--fg) / 0.04)", backdropFilter: "blur(20px)", WebkitBackdropFilter: "blur(20px)", border: "1px solid rgb(var(--fg) / 0.1)", boxShadow: "0 8px 32px rgba(0,0,0,0.35)" }}>
-              <p className="text-xs font-bold text-fg/60 uppercase tracking-widest mb-3">Total P&amp;L</p>
-              {(mfPnl + eqPnl) === 0 ? (
-                <p className="text-sm text-fg/70 mt-2">No P&amp;L data available</p>
-              ) : (
-                <>
-                  <p className={`text-3xl font-black tracking-tight num leading-none ${(mfPnl + eqPnl) >= 0 ? "text-emerald-400" : "text-red-400"}`}>
-                    {(mfPnl + eqPnl) >= 0 ? "+" : "−"}{fmtInr(Math.abs(mfPnl + eqPnl))}
-                  </p>
-                  <div className="mt-3 pt-3 flex flex-col gap-1.5 text-xs" style={{ borderTop: "1px solid rgb(var(--fg) / 0.08)" }}>
-                    {mfPnl !== 0 && (
-                      <div className="flex justify-between">
-                        <span className="text-fg/70">Mutual Funds</span>
-                        <span className={`font-semibold ${mfPnl >= 0 ? "text-emerald-400" : "text-red-400"}`}>
-                          {mfPnl >= 0 ? "+" : "−"}{fmtInr(Math.abs(mfPnl))}
-                        </span>
-                      </div>
-                    )}
-                    {eqPnl !== 0 && (
-                      <div className="flex justify-between">
-                        <span className="text-fg/70">Demat Equity</span>
-                        <span className={`font-semibold ${eqPnl >= 0 ? "text-emerald-400" : "text-red-400"}`}>
-                          {eqPnl >= 0 ? "+" : "−"}{fmtInr(Math.abs(eqPnl))}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
-
-          {/* MF vs Equity breakdown cards */}
-          {(indiaData!.mf_total_inr > 0 || indiaData!.equity_total_inr > 0) && (() => {
-            const totalForPct = indiaData!.mf_total_inr + indiaData!.equity_total_inr;
-            const mfPct = totalForPct > 0 ? (indiaData!.mf_total_inr / totalForPct) * 100 : 0;
-            const eqPct = totalForPct > 0 ? (indiaData!.equity_total_inr / totalForPct) * 100 : 0;
-            return (
-              <div className="grid grid-cols-2 gap-4">
-                {indiaData!.mf_total_inr > 0 && (
-                  <div className="relative rounded-2xl hover:-translate-y-0.5 transition-all duration-200 p-5 overflow-hidden"
-                    style={{ background: "rgba(249,115,22,0.07)", backdropFilter: "blur(20px)", WebkitBackdropFilter: "blur(20px)", border: "1px solid rgba(249,115,22,0.2)", boxShadow: "0 8px 32px rgba(249,115,22,0.1), inset 0 1px 0 rgba(249,115,22,0.2)" }}>
-                    <div className="pl-1">
-                      <div className="flex items-center justify-between mb-2">
-                        <p className="text-xs font-bold uppercase tracking-wide text-orange-400/70">Mutual Funds</p>
-                        <span className="text-xs text-fg/55 font-medium">{indiaData!.mf_holdings.length} schemes</span>
-                      </div>
-                      <p className="text-2xl font-bold text-fg num">{fmtInr(indiaData!.mf_total_inr)}</p>
-                      {fxRate && <p className="text-xs text-fg/60 mt-0.5">{fmtUsd(indiaData!.mf_total_inr / fxRate)}</p>}
-                      <div className="mt-3 h-1.5 rounded-full overflow-hidden" style={{ background: "rgb(var(--fg) / 0.08)" }}>
-                        <div className="h-full rounded-full bg-orange-400 transition-all duration-700" style={{ width: `${mfPct}%` }} />
-                      </div>
-                      <p className="text-xs text-fg/60 mt-1.5 font-medium">{mfPct.toFixed(1)}% of India portfolio</p>
-                    </div>
-                  </div>
-                )}
-                {indiaData!.equity_total_inr > 0 && (
-                  <div className="relative rounded-2xl hover:-translate-y-0.5 transition-all duration-200 p-5 overflow-hidden"
-                    style={{ background: "rgba(245,158,11,0.07)", backdropFilter: "blur(20px)", WebkitBackdropFilter: "blur(20px)", border: "1px solid rgba(245,158,11,0.2)", boxShadow: "0 8px 32px rgba(245,158,11,0.1), inset 0 1px 0 rgba(245,158,11,0.2)" }}>
-                    <div className="pl-1">
-                      <div className="flex items-center justify-between mb-2">
-                        <p className="text-xs font-bold uppercase tracking-wide text-amber-400/70">Demat Equity</p>
-                        <span className="text-xs text-fg/55 font-medium">{indiaData!.equity_holdings.length} holdings</span>
-                      </div>
-                      <p className="text-2xl font-bold text-fg num">{fmtInr(indiaData!.equity_total_inr)}</p>
-                      {fxRate && <p className="text-xs text-fg/60 mt-0.5">{fmtUsd(indiaData!.equity_total_inr / fxRate)}</p>}
-                      <div className="mt-3 h-1.5 rounded-full overflow-hidden" style={{ background: "rgb(var(--fg) / 0.08)" }}>
-                        <div className="h-full rounded-full bg-amber-400 transition-all duration-700" style={{ width: `${eqPct}%` }} />
-                      </div>
-                      <p className="text-xs text-fg/60 mt-1.5 font-medium">{eqPct.toFixed(1)}% of India portfolio</p>
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })()}
+          {/* KPIs */}
+          <FlipCard flipped={mfDetail}
+            back={
+              <section className="rounded-3xl p-5 md:p-7"
+                style={{ background: "radial-gradient(120% 90% at 100% 0%, rgb(var(--accent) / 0.13), transparent 55%), linear-gradient(180deg, rgb(var(--fg) / 0.055), rgb(var(--fg) / 0.02))", border: "1px solid rgb(var(--fg) / 0.1)", boxShadow: "0 24px 48px -28px rgba(0,0,0,0.55)" }}>
+                <div className="flex items-center justify-between gap-3 mb-4">
+                  <h2 className="font-bold text-fg text-base">Mutual fund details</h2>
+                  <button onClick={() => setMfDetail(false)}
+                    className="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold"
+                    style={{ background: "rgb(var(--accent) / 0.2)", color: "rgb(var(--accent-soft))", border: "1px solid rgb(var(--accent) / 0.3)" }}>
+                    ‹ Back to summary
+                  </button>
+                </div>
+                <MFInsights />
+              </section>
+            }
+            front={
+          <SummaryCard stats={[
+            { label: "Total India portfolio", value: fromInr(totalInr),
+              foot: totalUsd > 0 ? <span className="num">{altFromInr(totalInr)}</span> : undefined },
+            pricedCount > 0
+              ? { label: "Total profit & loss", up: totalPnl >= 0, value: signed(totalPnl),
+                  chip: invested > 0 ? `${totalPnl >= 0 ? "▲" : "▼"} ${Math.abs((totalPnl / invested) * 100).toFixed(1)}%` : undefined, foot: "all time" }
+              : { label: "Total profit & loss", value: "—", foot: "No cost data" },
+            { label: "Invested", value: pricedCount > 0 ? fromInr(invested) : "—",
+              foot: `${pricedCount} of ${indiaData!.mf_holdings.length + indiaData!.equity_holdings.length} holdings have a cost` },
+            { label: "Exchange rate", value: fxRate ? `₹${fxRate.toFixed(2)}` : "—", foot: "per US dollar" },
+          ]} action={indiaData!.mf_holdings.length > 0 ? { label: "Fund returns, SIPs & tax", onClick: () => setMfDetail(true), icon: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/></svg> } : undefined} accounts={[
+            { key: "mf", label: "Mutual Funds", amount: indiaData!.mf_total_inr, count: indiaData!.mf_holdings.length, word: "scheme", pnl: mfPnl, bar: "bg-orange-400" },
+            { key: "eq", label: "Demat Equity", amount: indiaData!.equity_total_inr, count: indiaData!.equity_holdings.length, word: "holding", pnl: eqPnl, bar: "bg-sky-400" },
+          ].filter((i) => i.amount > 0).map((i) => ({
+            key: i.key,
+            label: i.label,
+            value: fromInr(i.amount),
+            note: `${i.count} ${i.word}${i.count === 1 ? "" : "s"}`,
+            pct: (i.amount / (indiaData!.mf_total_inr + indiaData!.equity_total_inr)) * 100,
+            bar: i.bar,
+            gain: i.pnl !== 0 ? { up: i.pnl > 0, text: signed(i.pnl) } : undefined,
+          }))} />
+            } />
 
           {/* MF accordion */}
           {indiaData!.mf_holdings.length > 0 && (
             <div className="rounded-xl overflow-hidden" style={{ background: "rgb(var(--fg) / 0.03)", backdropFilter: "blur(20px)", WebkitBackdropFilter: "blur(20px)", border: "1px solid rgb(var(--fg) / 0.08)" }}>
               <button
                 onClick={() => setMfOpen((x) => !x)}
-                className="w-full flex items-center justify-between px-4 py-3.5 transition-colors hover:bg-fg/5"
+                className="w-full flex items-center justify-between gap-2 px-3 sm:px-4 py-3.5 transition-colors hover:bg-fg/5"
               >
-                <div className="flex items-center gap-2 min-w-0">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 text-left">
                   <Chevron open={isMfOpen} />
                   <span className="text-xs font-medium rounded px-2 py-0.5 shrink-0" style={{ background: "rgba(249,115,22,0.2)", color: "rgba(253,186,116,0.9)" }}>MF Central</span>
                   <span className="font-semibold text-fg/80 text-sm">Mutual Fund Holdings</span>
                   <span className="text-xs text-fg/60 shrink-0">· {indiaData!.mf_holdings.length} schemes</span>
                   <ImportAgeBadge isoDate={indiaData!.last_mf_imported_at} />
                 </div>
-                <div className="flex items-center gap-3 shrink-0 ml-4">
+                <div className="flex items-center gap-2 sm:gap-3 shrink-0 sm:ml-4">
                   <button
                     onClick={(e) => { e.stopPropagation(); openImport("mfcentral"); }}
-                    className="text-xs text-fg/60 hover:text-indigo-400 font-medium transition-colors"
+                    className="text-xs text-fg/60 hover:text-indigo-400 font-medium transition-colors whitespace-nowrap"
                   >
                     Re-import
                   </button>
-                  <span className="font-semibold text-fg text-sm num">{fmtInr(indiaData!.mf_total_inr)}</span>
+                  <span className="font-semibold text-fg text-sm num">{fromInr(indiaData!.mf_total_inr)}</span>
                 </div>
               </button>
               <div
@@ -366,23 +320,23 @@ export default function IndiaPage({ indiaData, loadIndia, fxRate, assetsData, lo
             <div className="rounded-xl overflow-hidden" style={{ background: "rgb(var(--fg) / 0.03)", backdropFilter: "blur(20px)", WebkitBackdropFilter: "blur(20px)", border: "1px solid rgb(var(--fg) / 0.08)" }}>
               <button
                 onClick={() => setEquityOpen((x) => !x)}
-                className="w-full flex items-center justify-between px-4 py-3.5 transition-colors hover:bg-fg/5"
+                className="w-full flex items-center justify-between gap-2 px-3 sm:px-4 py-3.5 transition-colors hover:bg-fg/5"
               >
-                <div className="flex items-center gap-2 min-w-0">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 text-left">
                   <Chevron open={isEquityOpen} />
                   <span className="text-xs font-medium rounded px-2 py-0.5 shrink-0" style={{ background: "rgba(245,158,11,0.2)", color: "rgba(252,211,77,0.9)" }}>CDSL</span>
                   <span className="font-semibold text-fg/80 text-sm">Demat Equity</span>
                   <span className="text-xs text-fg/60 shrink-0">· {indiaData!.equity_holdings.length} holdings</span>
                   <ImportAgeBadge isoDate={indiaData!.last_equity_imported_at} />
                 </div>
-                <div className="flex items-center gap-3 shrink-0 ml-4">
+                <div className="flex items-center gap-2 sm:gap-3 shrink-0 sm:ml-4">
                   <button
                     onClick={(e) => { e.stopPropagation(); openImport("cdsl"); }}
-                    className="text-xs text-fg/60 hover:text-indigo-400 font-medium transition-colors"
+                    className="text-xs text-fg/60 hover:text-indigo-400 font-medium transition-colors whitespace-nowrap"
                   >
                     Re-import
                   </button>
-                  <span className="font-semibold text-fg text-sm num">{fmtInr(indiaData!.equity_total_inr)}</span>
+                  <span className="font-semibold text-fg text-sm num">{fromInr(indiaData!.equity_total_inr)}</span>
                 </div>
               </button>
               <div

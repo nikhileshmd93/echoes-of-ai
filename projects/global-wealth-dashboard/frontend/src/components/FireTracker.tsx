@@ -1,3 +1,4 @@
+import { fmtMain } from "../lib/money";
 import { useState } from "react";
 import { api, Goal, GoalCreate } from "../api/client";
 
@@ -7,8 +8,6 @@ interface Props {
   onRefresh: () => void;
 }
 
-const fmtUsd = (v: number) =>
-  new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(v);
 
 function monthsToReach(target: number, current: number, monthly: number): number | null {
   if (monthly <= 0 || current >= target) return null;
@@ -133,7 +132,7 @@ export default function FireTracker({ goals, currentNetWorthUsd, onRefresh }: Pr
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-gray-800 truncate">{g.name}</p>
                     <p className="text-xs text-gray-400 mt-0.5">
-                      {fmtUsd(currentNetWorthUsd)} / {fmtUsd(g.target_usd)}
+                      {fmtMain(currentNetWorthUsd)} / {fmtMain(g.target_usd)}
                       {reached && <span className="ml-2 text-emerald-600 font-semibold">Reached!</span>}
                     </p>
                   </div>
